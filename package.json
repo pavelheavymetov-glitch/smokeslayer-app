@@ -1,0 +1,19 @@
+{
+  "name": "smokeslayer-app",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "sync": "cap sync ios",
+    "ios": "cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/ios": "^9.2.1",
+    "@capacitor/local-notifications": "^9.0.1",
+    "@capacitor/preferences": "^9.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "@fontsource/tiny5": "^5.3.2"
+  }
+}
