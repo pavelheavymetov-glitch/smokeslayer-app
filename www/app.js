@@ -1,41 +1,52 @@
 (() => {
 'use strict';
 
-const WORM_HP = 45;
 const HOUR = 3600e3;
 const KEY = 'smokeslayer';
 const Plugins = (window.Capacitor && window.Capacitor.isNativePlatform() && window.Capacitor.Plugins) || null;
+const BOSSES = window.BOSSES;
+const LAST = BOSSES.length - 1;
 
 const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Охотник', 'img/ranger.jpg'] };
-const BOSSES = [
-  ['Никотиновый Червь', '0–6 часов'], ['Голодная Крыса', '6–12 часов'], ['Никотиновая Ведьма', '12–24 часа'],
-  ['Торговец Иллюзиями', 'день 2'], ['Страж Ломки', 'день 3'], ['Призрак Привычки', 'дни 4–10'],
-  ['Иллюзия Удовольствия', 'дни 11–18'], ['Социальный Провокатор', 'дни 19–26'], ['Смоукслеер', 'дни 27–30'],
-];
 const MAP_POS = [[70,448],[195,448],[320,448],[320,254],[195,254],[70,254],[70,60],[195,60],[320,60]];
 
 const HEART = 'M1 0h2v1h1v1h1V1h1V0h2v1h1v3H8v1H7v1H6v1H5v1H4V7H3V6H2V5H1V4H0V1h1z';
 const BACK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#efe6d2" stroke-width="3" aria-hidden="true"><path d="M15 4l-8 8 8 8"/></svg>';
 
 const fresh = () => ({
-  hero: 'warrior', quitAt: null, lives: 3, bestMs: 0, soulMs: 0,
-  beaten: 0, xp: 0, wormHp: WORM_HP, rewardSeen: false, shown: [],
+  hero: 'warrior', quitAt: null, lives: 3, bestMs: 0, soulMs: 0, beaten: 0, xp: 0,
+  boss: 0, hp: BOSSES[0].hp, seen: [0], reward: null, finished: false, shown: [],
 });
 
 let state = fresh();
 let screen = 'start';
-let picked = 0;      // выбранный враг на карте
-let hit = 0;         // последний урон, для анимации
+let picked = 0;        // выбранный враг на карте
+let hit = 0;           // последний урон, для анимации
+let open = null;       // раскрытое задание
+let locked = false;    // пауза после удара, чтобы двойной тап не засчитал два задания
+let hitTimer = 0;
 
 const app = document.getElementById('app');
 const modal = document.getElementById('modal');
 
 /* ── сохранение ── */
+function restore(saved) {
+  const s = { ...fresh(), ...saved };
+  // сохранения первой версии знали только Червя
+  if (saved.wormHp !== undefined && saved.hp === undefined) {
+    if (saved.wormHp <= 0) { s.boss = 1; s.hp = BOSSES[1].hp; s.lives = 3; }
+    else s.hp = saved.wormHp;
+    s.shown = [];
+    delete s.wormHp;
+    delete s.rewardSeen;
+  }
+  if (!BOSSES[s.boss]) { s.boss = 0; s.hp = BOSSES[0].hp; }
+  return s;
+}
 async function load() {
-  let raw = null;
   try {
-    raw = Plugins ? (await Plugins.Preferences.get({ key: KEY })).value : localStorage.getItem(KEY);
-    if (raw) state = { ...fresh(), ...JSON.parse(raw) };
+    const raw = Plugins ? (await Plugins.Preferences.get({ key: KEY })).value : localStorage.getItem(KEY);
+    if (raw) state = restore(JSON.parse(raw));
   } catch (e) { console.warn('load failed', e); }
 }
 function save() {
@@ -46,8 +57,8 @@ function save() {
 
 /* ── напоминания (только в приложении: сайт сам их по расписанию слать не умеет) ── */
 const REMINDERS = [
-  [1, 'Час без дыма. Червь уже нервничает.'],
-  [3, '3 часа. Тянет? Зайди и добей паразита.'],
+  [1, 'Час без дыма. Враг уже нервничает.'],
+  [3, '3 часа. Тянет? Зайди и отбей удар.'],
   [6, '6 часов. Самое острое позади.'],
   [24, 'Сутки свободы. Загляни в лагерь.'],
   [48, 'Двое суток без дыма. Так держать.'],
@@ -78,9 +89,18 @@ function duration(ms) {
   if (h) return `${h} ч ${m % 60} м`;
   return `${m} м`;
 }
+/* стадии идут от целого к мёртвому: [мин. % HP, картинка, подпись] */
+function stage(i, hp) {
+  const pct = Math.ceil(hp / BOSSES[i].hp * 100);
+  return BOSSES[i].stages.find((s) => pct >= s[0]);
+}
+const art = (name) => `img/b/${name}.jpg`;
+const isBeaten = (i) => i < state.boss || (i === state.boss && state.finished);
+const isSeen = (i) => state.seen.includes(i) || isBeaten(i);
+
 /* Как в боте: прошёл дальше места прошлого срыва, вернулась одна жизнь */
 function checkSoul() {
-  if (!state.soulMs || elapsed() <= state.soulMs) return;
+  if (!state.soulMs || elapsed() <= state.soulMs || modal.innerHTML) return;
   state.soulMs = 0;
   if (state.lives < 3) {
     state.lives += 1;
@@ -88,20 +108,17 @@ function checkSoul() {
   }
   save();
 }
+
 /* Три задания на экране. Выполненное или пропущенное заменяется новым. */
-function refill() {
-  const all = window.WORM_QUESTS;
-  state.shown = (state.shown || []).filter((i) => all[i]).slice(0, 3);
-  while (state.shown.length < 3) {
-    const i = Math.floor(Math.random() * all.length);
-    if (!state.shown.includes(i)) state.shown.push(i);
-  }
+const pool = () => window.QUESTS[BOSSES[state.boss].id];
+function randomQuest(exclude) {
+  let i;
+  do { i = Math.floor(Math.random() * pool().length); } while (exclude.includes(i));
+  return i;
 }
-function swap(slot) {
-  const old = state.shown[slot];
-  let i = old;
-  while (state.shown.includes(i)) i = Math.floor(Math.random() * window.WORM_QUESTS.length);
-  state.shown[slot] = i;
+function refill() {
+  state.shown = (state.shown || []).filter((i) => pool()[i]).slice(0, 3);
+  while (state.shown.length < 3) state.shown.push(randomQuest(state.shown));
 }
 
 /* ── разметка ── */
@@ -116,10 +133,28 @@ const header = (title, sub) => `
     <div class="title"><h1>${title}</h1><div class="sub">${sub}</div></div>
     <div class="spacer"></div>
   </header>`;
+const cover = '<div class="cover"><img src="img/cover.jpg" alt="Smokeslayer: рыцарь перед драконом"></div>';
+
+function enemyCard() {
+  const boss = BOSSES[state.boss];
+  if (state.finished) {
+    return `<div class="enemy"><img src="img/gold.jpg" alt=""><div><span class="tag">Победа</span><span class="name">Тропа пройдена</span><span class="sub">Тягу всё равно можно отбивать</span></div></div>`;
+  }
+  const known = isSeen(state.boss);
+  return `<div class="enemy">
+    ${known ? `<img src="${art(stage(state.boss, state.hp)[1])}" alt="">` : '<i class="unknown" aria-hidden="true">?</i>'}
+    <div>
+      <span class="tag">${known ? 'На тебя напал' : 'Новый враг'}</span>
+      <span class="name">${known ? boss.name : 'Кто-то ждёт на тропе'}</span>
+      <div class="bar"><i style="width:${state.hp / boss.hp * 100}%"></i></div>
+      <span class="sub">${state.hp} / ${boss.hp} HP</span>
+    </div>
+  </div>`;
+}
 
 const views = {
   start: () => `
-    <div class="cover"><img src="img/cover.jpg" alt="Smokeslayer: рыцарь перед драконом"></div>
+    ${cover}
     <div class="body">
       <div class="lead">Кто пойдёт по тропе?</div>
       <div class="heroes">${Object.entries(HEROES).map(([id, [name, img]]) => `
@@ -133,9 +168,8 @@ const views = {
 
   camp: () => {
     const [name, img] = HEROES[state.hero];
-    const dead = state.wormHp <= 0;
     return `
-    <div class="cover"><img src="img/cover.jpg" alt="Smokeslayer: рыцарь перед драконом"></div>
+    ${cover}
     <div class="body">
       <div class="hero">
         <img class="portrait" src="${img}" alt="Твой герой">
@@ -146,17 +180,9 @@ const views = {
         <div class="stat"><b id="best">${duration(Math.max(state.bestMs, elapsed()))}</b><span>рекорд</span></div>
         <div class="stat"><b>${state.beaten}</b><span>тяги отбито</span></div>
       </div>
-      <div class="enemy">
-        <img src="${dead ? 'img/gold.jpg' : 'img/worm_thumb.jpg'}" alt="">
-        <div>
-          <span class="tag">${dead ? 'Победа' : 'На тебя напал'}</span>
-          <span class="name">${dead ? 'Червь повержен' : 'Никотиновый Червь'}</span>
-          ${dead ? '<span class="sub">Следующий враг появится в новой версии</span>'
-                 : `<div class="bar"><i style="width:${state.wormHp / WORM_HP * 100}%"></i></div><span class="sub">${state.wormHp} / ${WORM_HP} HP</span>`}
-        </div>
-      </div>
+      ${enemyCard()}
       <div class="bottom">
-        <button class="btn gold" data-go="battle">${dead ? 'ОТБИТЬ ТЯГУ' : 'В БОЙ'}</button>
+        <button class="btn gold" data-go="battle">${state.finished ? 'ОТБИТЬ ТЯГУ' : 'В БОЙ'}</button>
         <div class="pair">
           <button class="btn dark" data-go="map">Карта пути</button>
           <button class="btn red" data-go="battle">Тянет курить!</button>
@@ -167,81 +193,116 @@ const views = {
   },
 
   battle: () => {
-    refill();
-    const hp = state.wormHp, dead = hp <= 0, hurt = !dead && hp <= 25;
-    const sprite = dead ? 'worm_0' : hurt ? 'worm_50' : 'worm_100';
-    const taunt = dead ? '…' : hurt ? 'Эй, ты чего?! Хватит!' : hp < WORM_HP ? 'Ай! Это было больно.' : 'Ну что, по одной?';
+    // пока награда не забрана, показываем поверженного, а не следующего: пусть будет сюрприз
+    const i = state.reward ?? state.boss;
+    const boss = BOSSES[i];
+    const over = state.reward !== null || state.finished;
+    const hp = over ? 0 : state.hp;
+    const [, img, caption] = stage(i, hp);
+    if (state.reward === null) refill();
     return `
-    ${header('Никотиновый Червь', dead ? 'Повержен' : 'Первые 6 часов без дыма')}
+    ${header(boss.name, over ? 'Повержен' : `Враг ${i + 1} из ${BOSSES.length} · ${boss.when}`)}
     <div class="hpwrap">
-      <div class="bar"><i style="width:${Math.max(0, hp) / WORM_HP * 100}%"></i></div>
-      <div class="hpnum">${Math.max(0, hp)} / ${WORM_HP} HP</div>
+      <div class="bar"><i style="width:${hp / boss.hp * 100}%"></i></div>
+      <div class="hpnum">${hp} / ${boss.hp} HP</div>
     </div>
     <div class="arena ${hit ? 'shake' : ''}">
-      <img class="${dead ? 'dead' : ''}" src="img/${sprite}.jpg" alt="${dead ? 'Червь повержен' : 'Никотиновый Червь'}">
-      <div class="bubble">${taunt}</div>
-      ${hit && !dead ? `<div class="damage">−${hit}</div>` : ''}
+      <img class="bg" src="${art(img)}" alt="">
+      <img class="fg ${hp ? '' : 'dead'}" src="${art(img)}" alt="${boss.name}">
+      ${hit ? `<div class="damage">−${hit}</div>` : ''}
     </div>
+    <div class="caption">${caption}</div>
+    ${state.reward !== null ? '' : `
     <div class="quests">
-      <div class="row"><strong>${dead ? 'Отбей тягу' : 'Твои удары'}</strong>${hearts('small')}</div>
+      <div class="row"><strong>${over ? 'Отбей тягу' : 'Твои удары'}</strong>${hearts('small')}</div>
       ${state.shown.map((q, slot) => {
-        const item = window.WORM_QUESTS[q];
-        return `<div class="quest">
-          <button class="text" data-info="${q}"><span class="t">${item.t}</span><span class="d">${item.d}</span></button>
-          <button class="go" data-done="${slot}">Сделал${dead ? '' : ' −' + item.dmg}</button>
+        const item = pool()[q];
+        const full = open === slot;
+        return `<div class="quest ${full ? 'open' : ''}">
+          <button class="text" data-open="${slot}" aria-expanded="${full}">
+            <span class="t">${item.t}</span><span class="d">${item.d}</span>
+            ${full ? '' : '<span class="more">читать целиком</span>'}
+          </button>
+          <button class="go" data-done="${slot}">Сделал${over ? '' : ' −' + item.dmg}</button>
+          ${full ? `<button class="other" data-swap="${slot}">Другое задание</button>` : ''}
         </div>`;
       }).join('')}
-    </div>`;
+    </div>`}`;
   },
 
   map: () => {
-    const s = BOSSES[picked];
-    const dead = state.wormHp <= 0;
+    const scale = Math.max(.7, Math.min(1, app.clientWidth / 390, (app.clientHeight - 230) / 560));
+    const b = BOSSES[picked];
+    const current = picked === state.boss && !state.finished;
+    let text = 'Кто это, увидишь, когда дойдёшь.';
+    if (isBeaten(picked)) text = stage(picked, 0)[2];
+    else if (current) text = isSeen(picked) ? stage(picked, state.hp)[2] : 'Ждёт тебя впереди. Заходи в бой.';
     return `
-    ${header('Тропа освобождения', '30 дней, 9 врагов')}
-    <div class="map" style="zoom:${Math.min(1, app.clientWidth / 390)}">
+    ${header('Тропа освобождения', `Пройдено ${state.finished ? BOSSES.length : state.boss} из ${BOSSES.length}`)}
+    <div class="map" style="zoom:${scale}">
       <svg class="path" width="390" height="560" fill="none" aria-hidden="true"><path d="M70 448H320V254H70V60H320" stroke="#8a6d34" stroke-width="8" stroke-dasharray="8 10"/></svg>
-      ${BOSSES.map(([name, when], i) => {
-        const size = i === 8 ? 104 : 86, [x, y] = MAP_POS[i];
-        const inner = i === 0 ? '<img src="img/worm_thumb.jpg" alt="">' : '?';
+      ${BOSSES.map((boss, i) => {
+        const size = i === LAST ? 104 : 86, [x, y] = MAP_POS[i];
+        const now = i === state.boss && !state.finished;
+        const inner = isSeen(i) ? `<img src="${art(boss.stages[0][1])}" alt="">` : '?';
+        const status = isBeaten(i) ? ', повержен' : now ? ', твой текущий враг' : ', пока закрыт';
         return `
-        <button class="node ${i === 0 && !dead ? 'current' : ''} ${i === 8 ? 'final' : ''}" data-pick="${i}" aria-label="${name}${i ? ', пока закрыт' : ''}"
+        <button class="node ${now ? 'current' : ''} ${isBeaten(i) ? 'beaten' : ''} ${i === LAST ? 'final' : ''}" data-pick="${i}" aria-label="${boss.name}${status}"
           style="width:${size}px;height:${size}px;left:${x - size / 2}px;top:${y - size / 2}px">${inner}</button>
-        <div class="label" style="left:${x - 58}px;top:${y + size / 2 + 7}px"><b>${name}</b><span>${when}</span></div>`;
+        <div class="label" style="left:${x - 58}px;top:${y + size / 2 + 7}px"><b>${boss.name}</b><span>${isBeaten(i) ? 'повержен' : boss.when}</span></div>`;
       }).join('')}
     </div>
     <div class="card">
-      <h2>${s[0]}</h2>
-      <p>${picked ? 'Кто это, увидишь, когда дойдёшь.' : dead ? 'Повержен. От него осталась корона.' : 'Мелкий голодный паразит. Без никотина он издыхает.'}</p>
-      ${picked === 0 && !dead ? '<button class="btn gold" data-go="battle">В БОЙ</button>' : ''}
+      <h2>${b.name}</h2>
+      <p>${text}</p>
+      ${current ? '<button class="btn gold" data-go="battle">В БОЙ</button>' : ''}
     </div>`;
   },
 };
 
 function render() {
+  const top = app.scrollTop;
   app.innerHTML = views[screen]();
+  app.scrollTop = top;
 }
 function go(name) {
   screen = name;
   hit = 0;
-  app.scrollTop = 0;
+  open = null;
+  if (name === 'map') picked = state.boss;
   render();
+  app.scrollTop = 0;
+  if (name === 'battle') reveal();
 }
 
 /* ── окна ── */
 function notice(title, text, buttons = '<button class="btn gold" data-act="close">Понятно</button>', extra = '', cls = 'dim') {
-  modal.innerHTML = `<div class="overlay ${cls}" role="dialog" aria-modal="true" aria-label="${title}">${extra}<h2>${title}</h2><p class="full">${text}</p>${buttons}</div>`;
+  modal.innerHTML = `<div class="overlay ${cls}" role="dialog" aria-modal="true" aria-label="${title}">${extra}<h2>${title}</h2><p>${text}</p>${buttons}</div>`;
 }
 const close = () => { modal.innerHTML = ''; };
 
-function reward() {
-  state.rewardSeen = true;
+function reveal() {
+  if (state.reward !== null || state.finished || isSeen(state.boss)) return;
+  const i = state.boss;
+  state.seen.push(i);
   save();
-  notice('Червь повержен!',
-    'Первый враг пал, самое начало пройдено. Но Червь успел послать за тобой свою свору.',
-    '<button class="btn gold" data-act="toMap">Дальше по тропе</button>',
-    '<img src="img/gold.jpg" alt="Золотая медаль">', '');
-  modal.querySelector('.full').insertAdjacentHTML('afterend', `<div class="xp">Опыт: ${state.xp}</div>`);
+  notice(BOSSES[i].name, stage(i, state.hp)[2], '<button class="btn gold" data-act="close">К бою</button>',
+    `<div class="tag">Новый враг</div><img class="boss" src="${art(stage(i, state.hp)[1])}" alt="">`, '');
+  render();
+}
+
+function showReward() {
+  const i = state.reward;
+  if (i === null) return;
+  if (state.finished) {
+    notice('Тропа пройдена!', `${stage(i, 0)[2]}<br>Опыт: ${state.xp}. Без дыма: ${duration(elapsed())}.`,
+      '<button class="btn gold" data-act="stay">В лагерь</button><button class="btn dark" data-act="again">Начать заново</button>',
+      `<img class="boss" src="${art(stage(i, 0)[1])}" alt="">`, '');
+  } else {
+    notice(`${BOSSES[i].name}: победа!`, `${stage(i, 0)[2]}<br>Жизни восстановлены. Опыт: ${state.xp}.`,
+      '<button class="btn gold" data-act="toMap">Дальше по тропе</button>',
+      '<img src="img/gold.jpg" alt="Золотая медаль">', '');
+  }
 }
 
 /* ── действия ── */
@@ -254,7 +315,7 @@ const actions = {
   },
   relapse() {
     notice('Сорвался?',
-      `Бывает. Это не конец тропы.\nТаймер начнётся заново, Червь восстановит силы, ты потеряешь одну жизнь. Рекорд останется.`,
+      'Бывает. Это не конец тропы.<br>Таймер начнётся заново, тропа начнётся с Червя, а ты потеряешь одну жизнь. Рекорд останется.',
       '<button class="btn red" data-act="confirmRelapse">Да, закурил</button><button class="btn dark" data-act="close">Нет, держусь</button>');
   },
   confirmRelapse() {
@@ -264,32 +325,49 @@ const actions = {
     state.lives -= 1;
     const restart = state.lives <= 0;
     if (restart) state.lives = 3;
-    state.quitAt = Date.now();
-    state.wormHp = WORM_HP;
-    state.rewardSeen = false;
+    Object.assign(state, { quitAt: Date.now(), boss: 0, hp: BOSSES[0].hp, shown: [], reward: null, finished: false });
     save();
     scheduleReminders(false);
     go('camp');
     notice('Встаём и идём дальше', restart
-      ? 'Все жизни кончились, герой начинает тропу заново с тремя сердцами.'
-      : `Ты держался ${duration(run)}. Пройди дальше этого, и жизнь вернётся.`);
+      ? 'Все жизни кончились, герой начинает заново с тремя сердцами.'
+      : `Ты держался ${run < 60e3 ? 'меньше минуты' : duration(run)}. Пройди дальше этого, и жизнь вернётся.`);
   },
   close,
-  toMap() { close(); go('map'); },
+  toMap() { state.reward = null; save(); close(); go('map'); },
+  stay() { state.reward = null; save(); close(); go('camp'); },
+  again() { const hero = state.hero; state = { ...fresh(), hero }; save(); close(); go('start'); },
 };
 
 function done(slot) {
-  const q = window.WORM_QUESTS[state.shown[slot]];
-  const wasAlive = state.wormHp > 0;
+  if (locked || state.reward !== null) return;
+  const q = pool()[state.shown[slot]];
+  locked = true;
+  setTimeout(() => { locked = false; }, 900);
   state.beaten += 1;
   state.xp += q.xp;
-  state.wormHp = Math.max(0, state.wormHp - q.dmg);
-  hit = wasAlive ? q.dmg : 0;
-  swap(slot);
+  open = null;
+
+  if (!state.finished) {
+    hit = Math.min(q.dmg, state.hp);
+    state.hp -= hit;
+    clearTimeout(hitTimer);
+    hitTimer = setTimeout(() => { hit = 0; document.querySelector('.damage')?.remove(); }, 1100);
+  }
+  state.shown[slot] = randomQuest(state.shown);
+
+  if (!state.finished && state.hp <= 0) {
+    state.reward = state.boss;
+    state.lives = 3;
+    if (state.boss === LAST) { state.finished = true; state.hp = 0; }
+    else { state.boss += 1; state.hp = BOSSES[state.boss].hp; }
+    state.shown = [];
+    setTimeout(showReward, 1500);
+  }
   save();
   render();
+  app.scrollTo({ top: 0, behavior: 'smooth' });   // удар должно быть видно
   if (navigator.vibrate) navigator.vibrate(60);
-  if (wasAlive && state.wormHp === 0 && !state.rewardSeen) setTimeout(reward, 1500);
 }
 
 document.addEventListener('click', (e) => {
@@ -301,30 +379,36 @@ document.addEventListener('click', (e) => {
   else if (d.hero) { state.hero = d.hero; save(); render(); }
   else if (d.pick !== undefined) { picked = Number(d.pick); render(); }
   else if (d.done !== undefined) done(Number(d.done));
-  else if (d.info !== undefined) {
-    const q = window.WORM_QUESTS[Number(d.info)];
-    const slot = state.shown.indexOf(Number(d.info));
-    notice(q.t, q.d, `<button class="btn gold" data-act="close">Понятно</button><button class="btn dark" data-swap="${slot}">Другое задание</button>`);
-  }
-  if (d.swap !== undefined) { swap(Number(d.swap)); save(); close(); hit = 0; render(); }
+  else if (d.open !== undefined) { open = open === Number(d.open) ? null : Number(d.open); hit = 0; render(); }
+  else if (d.swap !== undefined) { state.shown[Number(d.swap)] = randomQuest(state.shown); open = null; hit = 0; save(); render(); }
 });
 
 /* таймер в лагере */
-setInterval(() => {
+function tick() {
   if (screen !== 'camp' || !state.quitAt) return;
   checkSoul();
   const now = document.getElementById('now'), best = document.getElementById('best');
   if (now) now.textContent = duration(elapsed());
   if (best) best.textContent = duration(Math.max(state.bestMs, elapsed()));
-}, 10e3);
+}
+setInterval(tick, 10e3);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  tick();
+  navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});
+});
 
 load().then(() => {
   screen = state.quitAt ? 'camp' : 'start';
   render();
-  if (state.quitAt) checkSoul();
+  if (state.reward !== null) showReward();
+  else if (state.quitAt) checkSoul();
 });
 
 if ('serviceWorker' in navigator && !Plugins && location.protocol === 'https:') {
+  const hadController = !!navigator.serviceWorker.controller;
+  // вышло обновление: один раз перезагружаемся, чтобы не играть в старую версию
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) location.reload(); }, { once: true });
   navigator.serviceWorker.register('sw.js').catch((e) => console.warn(e));
 }
 })();
