@@ -6,7 +6,7 @@ const HOUR = 3600e3;
 const KEY = 'smokeslayer';
 const Plugins = (window.Capacitor && window.Capacitor.isNativePlatform() && window.Capacitor.Plugins) || null;
 
-const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Рейнджер', 'img/ranger.jpg'] };
+const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Охотник', 'img/ranger.jpg'] };
 const BOSSES = [
   ['Никотиновый Червь', '0–6 часов'], ['Голодная Крыса', '6–12 часов'], ['Никотиновая Ведьма', '12–24 часа'],
   ['Торговец Иллюзиями', 'день 2'], ['Страж Ломки', 'день 3'], ['Призрак Привычки', 'дни 4–10'],
