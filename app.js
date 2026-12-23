@@ -6,6 +6,9 @@ const KEY = 'smokeslayer';
 const Plugins = (window.Capacitor && window.Capacitor.isNativePlatform() && window.Capacitor.Plugins) || null;
 const BOSSES = window.BOSSES;
 const LAST = BOSSES.length - 1;
+// через сколько часов без дыма появляется каждый враг (phase_hours_start из бота)
+const OPEN = [0, 6, 12, 24, 48, 72, 240, 432, 624];
+const SOS_MS = 3 * 60e3;
 
 const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Охотник', 'img/ranger.jpg'] };
 const MAP_POS = [[70,448],[195,448],[320,448],[320,254],[195,254],[70,254],[70,60],[195,60],[320,60]];
@@ -15,7 +18,7 @@ const BACK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke
 
 const fresh = () => ({
   hero: 'warrior', quitAt: null, lives: 3, bestMs: 0, soulMs: 0, beaten: 0, xp: 0,
-  boss: 0, hp: BOSSES[0].hp, seen: [0], reward: null, finished: false, shown: [],
+  boss: 0, hp: BOSSES[0].hp, seen: [0], reward: null, finished: false, shown: [], sos: null,
 });
 
 let state = fresh();
@@ -25,6 +28,7 @@ let hit = 0;           // последний урон, для анимации
 let open = null;       // раскрытое задание
 let locked = false;    // пауза после удара, чтобы двойной тап не засчитал два задания
 let hitTimer = 0;
+let wasWaiting = false; // чтобы перерисовать лагерь, когда враг появился
 
 const app = document.getElementById('app');
 const modal = document.getElementById('modal');
@@ -59,11 +63,15 @@ function save() {
 const REMINDERS = [
   [1, 'Час без дыма. Враг уже нервничает.'],
   [3, '3 часа. Тянет? Зайди и отбей удар.'],
-  [6, '6 часов. Самое острое позади.'],
-  [24, 'Сутки свободы. Загляни в лагерь.'],
-  [48, 'Двое суток без дыма. Так держать.'],
+  [6, '6 часов. На тропе появился новый враг.'],
+  [12, '12 часов. Тебя уже ждут на тропе.'],
+  [24, 'Сутки свободы. На тропе новый враг.'],
+  [48, 'Двое суток без дыма. Новый враг на тропе.'],
   [72, 'Трое суток. Физическая ломка идёт на спад.'],
   [168, 'Неделя без дыма. Это уже твоя победа.'],
+  [240, '10 дней. Кто-то новый вышел на тропу.'],
+  [432, '18 дней. Новый враг на тропе.'],
+  [624, '26 дней. Остался последний.'],
 ];
 async function scheduleReminders(askPermission) {
   if (!Plugins) return;
@@ -95,6 +103,11 @@ function stage(i, hp) {
   return BOSSES[i].stages.find((s) => pct >= s[0]);
 }
 const art = (name) => `img/b/${name}.jpg`;
+/* враг побеждён раньше срока: следующий появится, когда придёт его время.
+   Если по нему уже били, он остаётся открытым. */
+const waiting = () => !state.finished && state.hp === BOSSES[state.boss].hp && elapsed() < OPEN[state.boss] * HOUR;
+const until = () => duration(Math.max(0, OPEN[state.boss] * HOUR - elapsed()) + 59e3);
+const clock = (ms) => { const t = Math.ceil(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const isBeaten = (i) => i < state.boss || (i === state.boss && state.finished);
 const isSeen = (i) => state.seen.includes(i) || isBeaten(i);
 
@@ -140,6 +153,9 @@ function enemyCard() {
   if (state.finished) {
     return `<div class="enemy"><img src="img/gold.jpg" alt=""><div><span class="tag">Победа</span><span class="name">Тропа пройдена</span><span class="sub">Тягу всё равно можно отбивать</span></div></div>`;
   }
+  if (waiting()) {
+    return `<div class="enemy rest"><i class="unknown" aria-hidden="true">?</i><div><span class="tag">Передышка</span><span class="name">Следующий враг в пути</span><span class="sub">Появится через <span id="wait">${until()}</span></span></div></div>`;
+  }
   const known = isSeen(state.boss);
   return `<div class="enemy">
     ${known ? `<img src="${art(stage(state.boss, state.hp)[1])}" alt="">` : '<i class="unknown" aria-hidden="true">?</i>'}
@@ -182,10 +198,10 @@ const views = {
       </div>
       ${enemyCard()}
       <div class="bottom">
-        <button class="btn gold" data-go="battle">${state.finished ? 'ОТБИТЬ ТЯГУ' : 'В БОЙ'}</button>
+        ${state.finished || waiting() ? '' : '<button class="btn gold" data-go="battle">В БОЙ</button>'}
         <div class="pair">
           <button class="btn dark" data-go="map">Карта пути</button>
-          <button class="btn red" data-go="battle">Тянет курить!</button>
+          <button class="btn red" data-go="sos">Тянет курить!</button>
         </div>
         <button class="link" data-act="relapse">Я сорвался</button>
       </div>
@@ -196,10 +212,10 @@ const views = {
     // пока награда не забрана, показываем поверженного, а не следующего: пусть будет сюрприз
     const i = state.reward ?? state.boss;
     const boss = BOSSES[i];
-    const over = state.reward !== null || state.finished;
+    const over = state.reward !== null;
     const hp = over ? 0 : state.hp;
     const [, img, caption] = stage(i, hp);
-    if (state.reward === null) refill();
+    if (!over) refill();
     return `
     ${header(boss.name, over ? 'Повержен' : `Враг ${i + 1} из ${BOSSES.length} · ${boss.when}`)}
     <div class="hpwrap">
@@ -212,9 +228,9 @@ const views = {
       ${hit ? `<div class="damage">−${hit}</div>` : ''}
     </div>
     <div class="caption">${caption}</div>
-    ${state.reward !== null ? '' : `
+    ${over ? '' : `
     <div class="quests">
-      <div class="row"><strong>${over ? 'Отбей тягу' : 'Твои удары'}</strong>${hearts('small')}</div>
+      <div class="row"><strong>Твои удары</strong>${hearts('small')}</div>
       ${state.shown.map((q, slot) => {
         const item = pool()[q];
         const full = open === slot;
@@ -223,11 +239,29 @@ const views = {
             <span class="t">${item.t}</span><span class="d">${item.d}</span>
             ${full ? '' : '<span class="more">читать целиком</span>'}
           </button>
-          <button class="go" data-done="${slot}">Сделал${over ? '' : ' −' + item.dmg}</button>
+          <button class="go" data-done="${slot}">Сделал −${item.dmg}</button>
           ${full ? `<button class="other" data-swap="${slot}">Другое задание</button>` : ''}
         </div>`;
       }).join('')}
     </div>`}`;
+  },
+
+  sos: () => {
+    const q = window.QUESTS[state.sos.pool][state.sos.q];
+    const left = Math.max(0, state.sos.end - Date.now());
+    return `
+    ${header('Тяга', 'Она живёт 3–5 минут. Переждём')}
+    <div class="sos">
+      <div class="clock" id="clock" role="timer">${clock(left)}</div>
+      <div class="bar"><i id="clockbar" style="width:${left / SOS_MS * 100}%"></i></div>
+      <div class="hint" id="hint">${left ? 'Пока идёт время, сделай это' : 'Три минуты прошли. Ну что, отпустило?'}</div>
+      <div class="task"><h2>${q.t}</h2><p>${q.d}</p></div>
+      <button class="link" data-act="sosSwap">Другое задание</button>
+      <div class="bottom">
+        <button class="btn gold" data-act="sosWin">Отбил!</button>
+        <button class="link" data-act="relapse">Всё-таки закурил</button>
+      </div>
+    </div>`;
   },
 
   map: () => {
@@ -236,6 +270,7 @@ const views = {
     const current = picked === state.boss && !state.finished;
     let text = 'Кто это, увидишь, когда дойдёшь.';
     if (isBeaten(picked)) text = stage(picked, 0)[2];
+    else if (current && waiting()) text = `Появится через ${until()}.`;
     else if (current) text = isSeen(picked) ? stage(picked, state.hp)[2] : 'Ждёт тебя впереди. Заходи в бой.';
     return `
     ${header('Тропа освобождения', `Пройдено ${state.finished ? BOSSES.length : state.boss} из ${BOSSES.length}`)}
@@ -243,7 +278,7 @@ const views = {
       <svg class="path" width="390" height="560" fill="none" aria-hidden="true"><path d="M70 448H320V254H70V60H320" stroke="#8a6d34" stroke-width="8" stroke-dasharray="8 10"/></svg>
       ${BOSSES.map((boss, i) => {
         const size = i === LAST ? 104 : 86, [x, y] = MAP_POS[i];
-        const now = i === state.boss && !state.finished;
+        const now = i === state.boss && !state.finished && !waiting();
         const inner = isSeen(i) ? `<img src="${art(boss.stages[0][1])}" alt="">` : '?';
         const status = isBeaten(i) ? ', повержен' : now ? ', твой текущий враг' : ', пока закрыт';
         return `
@@ -255,17 +290,32 @@ const views = {
     <div class="card">
       <h2>${b.name}</h2>
       <p>${text}</p>
-      ${current ? '<button class="btn gold" data-go="battle">В БОЙ</button>' : ''}
+      ${current && !waiting() ? '<button class="btn gold" data-go="battle">В БОЙ</button>' : ''}
     </div>`;
   },
 };
 
 function render() {
   const top = app.scrollTop;
+  wasWaiting = waiting();
   app.innerHTML = views[screen]();
   app.scrollTop = top;
 }
+/* таймер тяги: если ещё идёт, не начинаем заново */
+function newSosQuest(old) {
+  const known = !state.finished && !waiting() && isSeen(state.boss);
+  const id = known ? BOSSES[state.boss].id : 'worm';   // чужих имён в заданиях не показываем
+  let q;
+  do { q = Math.floor(Math.random() * window.QUESTS[id].length); } while (q === old);
+  return { pool: id, q };
+}
+function startSos() {
+  if (state.sos && state.sos.end > Date.now()) return;
+  state.sos = { ...newSosQuest(), end: Date.now() + SOS_MS };
+  save();
+}
 function go(name) {
+  if (name === 'sos') startSos();
   screen = name;
   hit = 0;
   open = null;
@@ -299,7 +349,8 @@ function showReward() {
       '<button class="btn gold" data-act="stay">В лагерь</button><button class="btn dark" data-act="again">Начать заново</button>',
       `<img class="boss" src="${art(stage(i, 0)[1])}" alt="">`, '');
   } else {
-    notice(`${BOSSES[i].name}: победа!`, `${stage(i, 0)[2]}<br>Жизни восстановлены. Опыт: ${state.xp}.`,
+    const next = waiting() ? `<br>Следующий враг появится через ${until()}.` : '';
+    notice(`${BOSSES[i].name}: победа!`, `${stage(i, 0)[2]}<br>Жизни восстановлены. Опыт: ${state.xp}.${next}`,
       '<button class="btn gold" data-act="toMap">Дальше по тропе</button>',
       '<img src="img/gold.jpg" alt="Золотая медаль">', '');
   }
@@ -325,7 +376,7 @@ const actions = {
     state.lives -= 1;
     const restart = state.lives <= 0;
     if (restart) state.lives = 3;
-    Object.assign(state, { quitAt: Date.now(), boss: 0, hp: BOSSES[0].hp, shown: [], reward: null, finished: false });
+    Object.assign(state, { quitAt: Date.now(), boss: 0, hp: BOSSES[0].hp, shown: [], reward: null, finished: false, sos: null });
     save();
     scheduleReminders(false);
     go('camp');
@@ -334,36 +385,58 @@ const actions = {
       : `Ты держался ${run < 60e3 ? 'меньше минуты' : duration(run)}. Пройди дальше этого, и жизнь вернётся.`);
   },
   close,
+  sosSwap() {
+    state.sos = { ...newSosQuest(state.sos.q), end: state.sos.end };
+    save();
+    render();
+  },
+  sosWin() {
+    if (!state.sos) return;
+    const q = window.QUESTS[state.sos.pool][state.sos.q];
+    // пока следующий враг не появился, отбитая тяга идёт только в счёт и опыт
+    const strikes = !state.finished && !waiting() && state.sos.pool === BOSSES[state.boss].id;
+    state.sos = null;
+    const { dealt, killed } = strike(q, strikes);
+    save();
+    go('camp');
+    if (killed) showReward();
+    else notice('Тяга отбита!', `${dealt ? `Враг получил −${dealt}. ` : ''}Всего отбито: ${state.beaten}.`, '<button class="btn gold" data-act="close">В лагерь</button>');
+  },
   toMap() { state.reward = null; save(); close(); go('map'); },
   stay() { state.reward = null; save(); close(); go('camp'); },
   again() { const hero = state.hero; state = { ...fresh(), hero }; save(); close(); go('start'); },
 };
+
+/* засчитать выполненное задание: опыт, урон и переход к следующему врагу */
+function strike(q, strikes) {
+  state.beaten += 1;
+  state.xp += q.xp;
+  if (!strikes) return { dealt: 0, killed: false };
+  const dealt = Math.min(q.dmg, state.hp);
+  state.hp -= dealt;
+  if (state.hp > 0) return { dealt, killed: false };
+  state.reward = state.boss;
+  state.lives = 3;
+  if (state.boss === LAST) state.finished = true;
+  else { state.boss += 1; state.hp = BOSSES[state.boss].hp; }
+  state.shown = [];
+  return { dealt, killed: true };
+}
 
 function done(slot) {
   if (locked || state.reward !== null) return;
   const q = pool()[state.shown[slot]];
   locked = true;
   setTimeout(() => { locked = false; }, 900);
-  state.beaten += 1;
-  state.xp += q.xp;
   open = null;
 
-  if (!state.finished) {
-    hit = Math.min(q.dmg, state.hp);
-    state.hp -= hit;
-    clearTimeout(hitTimer);
-    hitTimer = setTimeout(() => { hit = 0; document.querySelector('.damage')?.remove(); }, 1100);
-  }
   state.shown[slot] = randomQuest(state.shown);
+  const { dealt, killed } = strike(q, true);
+  hit = dealt;
+  clearTimeout(hitTimer);
+  hitTimer = setTimeout(() => { hit = 0; document.querySelector('.damage')?.remove(); }, 1100);
+  if (killed) setTimeout(showReward, 1500);
 
-  if (!state.finished && state.hp <= 0) {
-    state.reward = state.boss;
-    state.lives = 3;
-    if (state.boss === LAST) { state.finished = true; state.hp = 0; }
-    else { state.boss += 1; state.hp = BOSSES[state.boss].hp; }
-    state.shown = [];
-    setTimeout(showReward, 1500);
-  }
   save();
   render();
   app.scrollTo({ top: 0, behavior: 'smooth' });   // удар должно быть видно
@@ -383,23 +456,37 @@ document.addEventListener('click', (e) => {
   else if (d.swap !== undefined) { state.shown[Number(d.swap)] = randomQuest(state.shown); open = null; hit = 0; save(); render(); }
 });
 
-/* таймер в лагере */
+/* таймеры: лагерь и карта раз в 10 секунд, тяга каждую секунду */
 function tick() {
-  if (screen !== 'camp' || !state.quitAt) return;
+  if (!state.quitAt || (screen !== 'camp' && screen !== 'map')) return;
+  if (waiting() !== wasWaiting) render();
+  if (screen !== 'camp') return;
   checkSoul();
-  const now = document.getElementById('now'), best = document.getElementById('best');
+  const now = document.getElementById('now'), best = document.getElementById('best'), wait = document.getElementById('wait');
   if (now) now.textContent = duration(elapsed());
   if (best) best.textContent = duration(Math.max(state.bestMs, elapsed()));
+  if (wait) wait.textContent = until();
+}
+function tickSos() {
+  if (screen !== 'sos' || !state.sos) return;
+  const left = Math.max(0, state.sos.end - Date.now());
+  const c = document.getElementById('clock'), bar = document.getElementById('clockbar'), hint = document.getElementById('hint');
+  if (c) c.textContent = clock(left);
+  if (bar) bar.style.width = `${left / SOS_MS * 100}%`;
+  if (hint && !left) hint.textContent = 'Три минуты прошли. Ну что, отпустило?';
 }
 setInterval(tick, 10e3);
+setInterval(tickSos, 1000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   tick();
+  tickSos();
   navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});
 });
 
 load().then(() => {
   screen = state.quitAt ? 'camp' : 'start';
+  if (state.quitAt && state.sos && Date.now() < state.sos.end + 10 * 60e3) screen = 'sos';
   render();
   if (state.reward !== null) showReward();
   else if (state.quitAt) checkSoul();
