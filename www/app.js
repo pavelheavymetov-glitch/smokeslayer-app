@@ -9,6 +9,35 @@ const LAST = BOSSES.length - 1;
 // через сколько часов без дыма появляется каждый враг (phase_hours_start из бота)
 const OPEN = [0, 6, 12, 24, 48, 72, 240, 432, 624];
 const SOS_MS = 3 * 60e3;
+const HEALTH = window.HEALTH;
+const ARMOR = window.ARMOR;
+const XP_LEVELS = [100, 300, 600, 1000, 1500, 2200, 3000, 4000, 5500, 7500]; // как в боте
+const TRIGGERS = { stress: 'Стресс', coffee: 'После кофе', alcohol: 'Компания, алкоголь', boredom: 'Скука', morning: 'Утром', after_food: 'После еды', nearby: 'Курят рядом', other: 'Другое' };
+const DAY = 24 * 3600e3;
+/* награды из бота: когда выдавать и что подсказывать */
+const AWARD_RULES = {
+  first_blood: ['выполни 1 задание', () => state.beaten >= 1],
+  scout: ['выполни 3 задания', () => state.beaten >= 3],
+  streak3: ['продержись 3 дня', () => Math.max(state.bestMs, elapsed()) >= 3 * DAY],
+  wormslayer: ['победи Никотинового Червя', () => isBeaten(0)],
+  veteran: ['выполни 10 заданий', () => state.beaten >= 10],
+  past_withdrawal: ['победи Стража Ломки', () => isBeaten(4)],
+  week: ['продержись 7 дней', () => Math.max(state.bestMs, elapsed()) >= 7 * DAY],
+  armory: ['собери все 3 части брони', () => ARMOR.every((a) => isBeaten(a.boss))],
+  true_name: ['победи Смоукслеера', () => state.finished],
+};
+const AWARDS = window.AWARDS.filter((a) => AWARD_RULES[a.id]);
+/* что бросаем: вопросы как в боте, слова под привычку */
+const HABITS = {
+  cigs: { name: 'Сигареты', ask: 'Сколько сигарет в день?', eg: 15, price: 'Цена пачки, ₽', egp: 200, perDay: (n) => n, cost: (n, p) => n / 20 * p,
+    crave: 'Тянет курить!', did: 'закурил', free: 'без дыма', skipped: 'сигарет мимо', last: 'Выкури последнюю, если хочешь. А потом жми.' },
+  vape: { name: 'Вейп', ask: 'Одноразок или картриджей в неделю?', eg: 2, price: 'Цена одной, ₽', egp: 500, perDay: (n) => n / 7, cost: (n, p) => n * p / 7,
+    crave: 'Тянет парить!', did: 'сорвался', free: 'без вейпа', skipped: 'одноразок мимо', last: 'Сделай последнюю затяжку, если хочешь. А потом жми.' },
+  iqos: { name: 'Айкос', ask: 'Сколько стиков в день?', eg: 15, price: 'Цена пачки стиков, ₽', egp: 220, perDay: (n) => n, cost: (n, p) => n / 20 * p,
+    crave: 'Тянет курить!', did: 'закурил', free: 'без дыма', skipped: 'стиков мимо', last: 'Выкури последний стик, если хочешь. А потом жми.' },
+  snus: { name: 'Снюс', ask: 'Сколько пакетиков в день?', eg: 10, price: 'Цена банки, ₽', egp: 400, perDay: (n) => n, cost: (n, p) => n / 20 * p,
+    crave: 'Тянет кинуть!', did: 'сорвался', free: 'без снюса', skipped: 'пакетиков мимо', last: 'Кинь последний пакетик, если хочешь. А потом жми.' },
+};
 const WAIT_FOR_TIME = false;  // на время тестов враги идут подряд; перед запуском вернуть true
 
 const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Охотник', 'img/ranger.jpg'] };
@@ -20,6 +49,7 @@ const BACK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke
 const fresh = () => ({
   hero: 'warrior', quitAt: null, lives: 3, bestMs: 0, soulMs: 0, beaten: 0, xp: 0,
   boss: 0, hp: BOSSES[0].hp, seen: [0], reward: null, finished: false, shown: [], sos: null,
+  habit: 'cigs', count: 0, price: 0, healthSeen: 0, log: [], awards: [],
 });
 
 let state = fresh();
@@ -30,6 +60,7 @@ let open = null;       // раскрытое задание
 let locked = false;    // пауза после удара, чтобы двойной тап не засчитал два задания
 let hitTimer = 0;
 let wasWaiting = false; // чтобы перерисовать лагерь, когда враг появился
+let pickedStage = 0;   // выбранный этап на экране восстановления
 
 const app = document.getElementById('app');
 const modal = document.getElementById('modal');
@@ -104,6 +135,19 @@ function stage(i, hp) {
   return BOSSES[i].stages.find((s) => pct >= s[0]);
 }
 const art = (name) => `img/b/${name}.jpg`;
+const words = () => HABITS[state.habit] || HABITS.cigs;
+/* задание в формулировках под привычку */
+function quest(pool, i) {
+  const q = window.QUESTS[pool][i], v = q.v && q.v[state.habit];
+  return v ? { ...q, t: v[0], d: v[1] } : q;
+}
+const healthIndex = () => HEALTH.reduce((n, m, i) => (elapsed() >= m.h * HOUR ? i : n), 0);
+const days = () => elapsed() / (24 * HOUR);
+const money = () => Math.floor(days() * words().cost(state.count, state.price || words().egp));
+const skipped = () => Math.floor(days() * words().perDay(state.count));
+const num = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const level = () => 1 + XP_LEVELS.filter((x) => state.xp >= x).length;
+const resisted = () => state.log.filter((c) => c.ok);
 /* враг побеждён раньше срока: следующий появится, когда придёт его время.
    Если по нему уже били, он остаётся открытым. */
 const waiting = () => WAIT_FOR_TIME && !state.finished && state.hp === BOSSES[state.boss].hp && elapsed() < OPEN[state.boss] * HOUR;
@@ -178,31 +222,112 @@ const views = {
         <button class="pick" data-hero="${id}" aria-pressed="${state.hero === id}"><img src="${img}" alt="">${name}</button>`).join('')}
       </div>
       <div class="bottom">
-        <div class="lead">Выкури последнюю, если хочешь. А потом жми.</div>
-        <button class="btn gold" data-act="start">Я бросаю</button>
+        <button class="btn gold" data-go="setup">Дальше</button>
       </div>
     </div>`,
+
+  setup: () => {
+    const w = words(), editing = !!state.quitAt;
+    return `
+    ${editing ? header('Твой расход', 'Чтобы считать деньги') : ''}
+    <div class="body setup">
+      ${editing ? '' : '<div class="lead">Что бросаешь?</div>'}
+      <div class="chips">${Object.entries(HABITS).map(([id, h]) => `<button class="chip" data-habit="${id}" aria-pressed="${state.habit === id}">${h.name}</button>`).join('')}</div>
+      <label>${w.ask}<input id="count" type="number" inputmode="decimal" min="0" placeholder="например: ${w.eg}" value="${state.count || ''}"></label>
+      <label>${w.price}<input id="price" type="number" inputmode="decimal" min="0" placeholder="например: ${w.egp}" value="${state.price || ''}"></label>
+      <div class="bottom">
+        ${editing ? '<button class="btn gold" data-act="saveSpend">Сохранить</button>'
+          : `<div class="lead">${w.last}</div><button class="btn gold" data-act="start">Я бросаю</button>`}
+      </div>
+    </div>`;
+  },
+
+  hero: () => {
+    const name = HEROES[state.hero][0], lv = level();
+    const from = lv > 1 ? XP_LEVELS[lv - 2] : 0, to = XP_LEVELS[lv - 1];
+    const got = AWARDS.filter((a) => state.awards.includes(a.id)).length;
+    return `
+    ${header(name, `Уровень ${lv}`)}
+    <div class="health">
+      <img src="img/hero/${state.hero}_${Math.max(1, state.lives)}.jpg" alt="${name}">
+      ${hearts('center')}
+      <div class="bar"><i class="xp" style="width:${to ? (state.xp - from) / (to - from) * 100 : 100}%"></i></div>
+      <div class="next">${to ? `Опыт ${state.xp} из ${to}` : `Опыт ${state.xp}, это максимум`}</div>
+      <h2>Броня свободы</h2>
+      <div class="armor">${ARMOR.map((a, i) => (isBeaten(a.boss)
+        ? `<button data-armor="${i}"><img src="img/hero/${a.img}.jpg" alt=""><span>${a.name}</span></button>`
+        : `<button data-armor="${i}" class="closed"><i aria-hidden="true">?</i><span>${BOSSES[a.boss].name}</span></button>`)).join('')}</div>
+      <h2>Награды: ${got} из ${AWARDS.length}</h2>
+      <ul>${AWARDS.map((a) => {
+        const has = state.awards.includes(a.id);
+        return `<li><div class="award ${has ? 'has' : ''}"><b>${a.name}</b><span>${has ? a.text : AWARD_RULES[a.id][0]}</span></div></li>`;
+      }).join('')}</ul>
+    </div>`;
+  },
+
+  cravings: () => {
+    const all = resisted(), now = Date.now();
+    const today = new Date().setHours(0, 0, 0, 0);
+    const top = Object.entries(TRIGGERS)
+      .map(([id, name]) => [name, state.log.filter((c) => c.why === id).length])
+      .filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+    const when = (t) => new Date(t).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return `
+    ${header('Дневник тяги', 'Что накрывает и как часто')}
+    <div class="health">
+      <div class="stats">
+        <div class="stat"><b>${all.filter((c) => c.t >= today).length}</b><span>сегодня</span></div>
+        <div class="stat"><b>${all.filter((c) => c.t >= now - 7 * DAY).length}</b><span>за неделю</span></div>
+        <div class="stat"><b>${all.length}</b><span>всего отбито</span></div>
+      </div>
+      ${top.length ? `<h2>Что накрывает</h2>${top.map(([name, n]) => `<div class="cause"><span>${name}</span><span>${n}</span><div class="bar"><i style="width:${n / top[0][1] * 100}%"></i></div></div>`).join('')}` : ''}
+      ${state.log.length ? `<h2>Последние</h2><ul>${state.log.slice(-10).reverse().map((c) => `<li><div class="award ${c.ok ? 'has' : ''}"><b>${c.ok ? 'Отбил' : 'Сорвался'}${c.power ? `, сила ${c.power}` : ''}</b><span>${when(c.t)}${c.why ? ` · ${TRIGGERS[c.why]}` : ''}</span></div></li>`).join('')}</ul>`
+        : `<p>Пока пусто. Когда накроет, жми «${words().crave}» в лагере: тяга запишется сюда.</p>`}
+      <div class="next">Заданий выполнено: ${state.beaten}</div>
+    </div>`;
+  },
+
+  body: () => {
+    const reached = healthIndex(), i = Math.min(pickedStage, reached), m = HEALTH[i], next = HEALTH[reached + 1];
+    return `
+    ${header('Что починилось', `Этап ${reached + 1} из ${HEALTH.length}`)}
+    <div class="health">
+      <img src="img/h/${m.img}.jpg" alt="${m.title}">
+      <h2>${m.title}</h2>
+      <p>${m.fact}</p>
+      ${next ? `<div class="next">Дальше: ${next.title}, через ${duration(next.h * HOUR - elapsed() + 59e3)}</div>` : ''}
+      <ul>${HEALTH.map((h, k) => `<li><button data-stage="${k}" ${k > reached ? 'disabled' : ''} aria-current="${k === i}"><span>${h.title}</span><span>${k <= reached ? 'готово' : h.h < 48 ? `${h.h} ч` : `${h.h / 24} дн`}</span></button></li>`).join('')}</ul>
+    </div>`;
+  },
 
   camp: () => {
     const [name, img] = HEROES[state.hero];
     return `
     ${cover}
     <div class="body">
-      <div class="hero">
-        <img class="portrait" src="${img}" alt="Твой герой">
-        <div><h2>${name}</h2>${hearts()}<div class="sub">Опыт ${state.xp}</div></div>
-      </div>
+      <button class="hero" data-go="hero" aria-label="Мой герой">
+        <img class="portrait" src="${img}" alt="">
+        <span><span class="heroname">${name}</span>${hearts()}<span class="sub">Уровень ${level()} · опыт ${state.xp} ›</span></span>
+      </button>
       <div class="stats">
-        <div class="stat"><b id="now">${duration(elapsed())}</b><span>без дыма</span></div>
+        <div class="stat"><b id="now">${duration(elapsed())}</b><span>${words().free}</span></div>
         <div class="stat"><b id="best">${duration(Math.max(state.bestMs, elapsed()))}</b><span>рекорд</span></div>
-        <div class="stat"><b>${state.beaten}</b><span>тяги отбито</span></div>
+        <div class="stat"><b>${resisted().length}</b><span>тяг отбито</span></div>
+      </div>
+      ${state.count ? `<button class="spend" data-go="setup" aria-label="Изменить расход">
+        <span class="stat"><b id="money">${num(money())} ₽</b><span>осталось в кармане</span></span>
+        <span class="stat"><b id="skipped">${num(skipped())}</b><span>${words().skipped}</span></span>
+      </button>` : '<button class="row-btn" data-go="setup"><span>Посчитать, сколько денег осталось</span></button>'}
+      <div class="pair">
+        <button class="row-btn" data-go="body"><span>Тело</span><b>${healthIndex() + 1}/${HEALTH.length}</b></button>
+        <button class="row-btn" data-go="cravings"><span>Дневник тяги</span><b>›</b></button>
       </div>
       ${enemyCard()}
       <div class="bottom">
         ${state.finished || waiting() ? '' : '<button class="btn gold" data-go="battle">В БОЙ</button>'}
         <div class="pair">
           <button class="btn dark" data-go="map">Карта пути</button>
-          <button class="btn red" data-go="sos">Тянет курить!</button>
+          <button class="btn red" data-go="sos">${words().crave}</button>
         </div>
         <button class="link" data-act="relapse">Я сорвался</button>
       </div>
@@ -233,7 +358,7 @@ const views = {
     <div class="quests">
       <div class="row"><strong>Твои удары</strong>${hearts('small')}</div>
       ${state.shown.map((q, slot) => {
-        const item = pool()[q];
+        const item = quest(BOSSES[state.boss].id, q);
         const full = open === slot;
         return `<div class="quest ${full ? 'open' : ''}">
           <button class="text" data-open="${slot}" aria-expanded="${full}">
@@ -248,7 +373,7 @@ const views = {
   },
 
   sos: () => {
-    const q = window.QUESTS[state.sos.pool][state.sos.q];
+    const q = quest(state.sos.pool, state.sos.q);
     const left = Math.max(0, state.sos.end - Date.now());
     return `
     ${header('Тяга', 'Она живёт 3–5 минут. Переждём')}
@@ -260,7 +385,7 @@ const views = {
       <button class="link" data-act="sosSwap">Другое задание</button>
       <div class="bottom">
         <button class="btn gold" data-act="sosWin">Отбил!</button>
-        <button class="link" data-act="relapse">Всё-таки закурил</button>
+        <button class="link" data-act="relapse">Всё-таки ${words().did}</button>
       </div>
     </div>`;
   },
@@ -321,9 +446,11 @@ function go(name) {
   hit = 0;
   open = null;
   if (name === 'map') picked = state.boss;
+  if (name === 'body') pickedStage = healthIndex();
   render();
   app.scrollTop = 0;
   if (name === 'battle') reveal();
+  if (name === 'camp') setTimeout(() => { checkHealth(); checkAwards(); }, 300);
 }
 
 /* ── окна ── */
@@ -331,6 +458,32 @@ function notice(title, text, buttons = '<button class="btn gold" data-act="close
   modal.innerHTML = `<div class="overlay ${cls}" role="dialog" aria-modal="true" aria-label="${title}">${extra}<h2>${title}</h2><p>${text}</p>${buttons}</div>`;
 }
 const close = () => { modal.innerHTML = ''; };
+
+/* новый этап восстановления показываем один раз, в лагере */
+function checkHealth() {
+  if (screen !== 'camp' || !state.quitAt || modal.innerHTML) return;
+  const i = healthIndex();
+  if (i <= state.healthSeen) return;
+  state.healthSeen = i;
+  save();
+  notice(HEALTH[i].title, HEALTH[i].fact, '<button class="btn gold" data-act="close">Отлично</button>',
+    `<div class="tag">В теле что-то починилось</div><img class="boss" src="img/h/${HEALTH[i].img}.jpg" alt="">`, '');
+  render();
+}
+function checkAwards() {
+  if (screen !== 'camp' || !state.quitAt || modal.innerHTML) return;
+  const got = AWARDS.filter((x) => !state.awards.includes(x.id) && AWARD_RULES[x.id][1]());
+  if (!got.length) return;
+  // сразу все одним окном, чтобы не закрывать их по очереди
+  const xp = got.reduce((sum, x) => sum + x.xp, 0);
+  state.awards.push(...got.map((x) => x.id));
+  state.xp += xp;
+  save();
+  render();
+  const one = got.length === 1;
+  notice(one ? got[0].name : `Наград сразу: ${got.length}`, `${one ? got[0].text : got.map((x) => x.name).join('<br>')}<br>+${xp} опыта`,
+    '<button class="btn gold" data-act="close">Забрать</button>', `<div class="tag">${one ? 'Новая награда' : 'Новые награды'}</div><img src="img/gold.jpg" alt="">`, '');
+}
 
 function reveal() {
   if (state.reward !== null || state.finished || isSeen(state.boss)) return;
@@ -360,24 +513,28 @@ function showReward() {
 /* ── действия ── */
 const actions = {
   start() {
+    readSetup();
+    state.healthSeen = 0;
     state.quitAt = Date.now();
     save();
     scheduleReminders(true);
     go('camp');
   },
+  saveSpend() { readSetup(); save(); go('camp'); },
   relapse() {
     notice('Сорвался?',
       'Бывает. Это не конец тропы.<br>Таймер начнётся заново, тропа начнётся с Червя, а ты потеряешь одну жизнь. Рекорд останется.',
-      '<button class="btn red" data-act="confirmRelapse">Да, закурил</button><button class="btn dark" data-act="close">Нет, держусь</button>');
+      `<button class="btn red" data-act="confirmRelapse">Да, ${words().did}</button><button class="btn dark" data-act="close">Нет, держусь</button>`);
   },
   confirmRelapse() {
     const run = elapsed();
+    state.log = [...state.log, { t: Date.now(), ok: false }].slice(-500);
     state.bestMs = Math.max(state.bestMs, run);
     state.soulMs = run;
     state.lives -= 1;
     const restart = state.lives <= 0;
     if (restart) state.lives = 3;
-    Object.assign(state, { quitAt: Date.now(), boss: 0, hp: BOSSES[0].hp, shown: [], reward: null, finished: false, sos: null });
+    Object.assign(state, { quitAt: Date.now(), boss: 0, hp: BOSSES[0].hp, shown: [], reward: null, finished: false, sos: null, healthSeen: 0 });
     save();
     scheduleReminders(false);
     go('camp');
@@ -397,16 +554,30 @@ const actions = {
     // пока следующий враг не появился, отбитая тяга идёт только в счёт и опыт
     const strikes = !state.finished && !waiting() && state.sos.pool === BOSSES[state.boss].id;
     state.sos = null;
+    state.log = [...state.log, { t: Date.now(), ok: true }].slice(-500);
     const { dealt, killed } = strike(q, strikes);
     save();
     go('camp');
     if (killed) showReward();
-    else notice('Тяга отбита!', `${dealt ? `Враг получил −${dealt}. ` : ''}Всего отбито: ${state.beaten}.`, '<button class="btn gold" data-act="close">В лагерь</button>');
+    else notice('Тяга отбита!', `${dealt ? `Враг получил −${dealt}. ` : ''}Всего отбито: ${resisted().length}.`,
+      `<div class="ask">Насколько сильно было?</div>
+      <div class="power">${[1, 2, 3, 4, 5].map((n) => `<button data-power="${n}" aria-pressed="false">${n}</button>`).join('')}</div>
+      <div class="ask">Что накрыло?</div>
+      <div class="chips">${Object.entries(TRIGGERS).map(([id, t]) => `<button class="chip" data-why="${id}">${t}</button>`).join('')}</div>
+      <button class="link" data-act="close">Пропустить</button>`);
   },
   toMap() { state.reward = null; save(); close(); go('map'); },
   stay() { state.reward = null; save(); close(); go('camp'); },
-  again() { const hero = state.hero; state = { ...fresh(), hero }; save(); close(); go('start'); },
+  again() { const { hero, habit, count, price, log, awards } = state; state = { ...fresh(), hero, habit, count, price, log, awards }; save(); close(); go('start'); },
 };
+
+/* поля на экране расхода: запоминаем, чтобы не пропали при перерисовке */
+function readSetup() {
+  const value = (id) => Math.max(0, Math.min(100000, parseFloat(document.getElementById(id)?.value.replace(',', '.')) || 0));
+  if (!document.getElementById('count')) return;
+  state.count = value('count');
+  state.price = value('price');
+}
 
 /* засчитать выполненное задание: опыт, урон и переход к следующему врагу */
 function strike(q, strikes) {
@@ -426,7 +597,7 @@ function strike(q, strikes) {
 
 function done(slot) {
   if (locked || state.reward !== null) return;
-  const q = pool()[state.shown[slot]];
+  const q = pool()[state.shown[slot]];   // урон и опыт от формулировки не зависят
   locked = true;
   setTimeout(() => { locked = false; }, 900);
   open = null;
@@ -451,6 +622,18 @@ document.addEventListener('click', (e) => {
   if (d.go) go(d.go);
   else if (d.act) actions[d.act]();
   else if (d.hero) { state.hero = d.hero; save(); render(); }
+  else if (d.habit) { readSetup(); if (d.habit !== state.habit) { state.habit = d.habit; state.count = 0; state.price = 0; } save(); render(); }
+  else if (d.power) {
+    state.log[state.log.length - 1].power = Number(d.power); save();
+    el.parentElement.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
+  }
+  else if (d.why) { state.log[state.log.length - 1].why = d.why; save(); close(); }
+  else if (d.armor !== undefined) {
+    const a = ARMOR[Number(d.armor)];
+    if (isBeaten(a.boss)) notice(a.name, a.lore);
+    else notice('Часть брони', `Победи врага «${BOSSES[a.boss].name}», и она твоя.`);
+  }
+  else if (d.stage !== undefined) { pickedStage = Number(d.stage); render(); app.scrollTop = 0; }
   else if (d.pick !== undefined) { picked = Number(d.pick); render(); }
   else if (d.done !== undefined) done(Number(d.done));
   else if (d.open !== undefined) { open = open === Number(d.open) ? null : Number(d.open); hit = 0; render(); }
@@ -467,6 +650,11 @@ function tick() {
   if (now) now.textContent = duration(elapsed());
   if (best) best.textContent = duration(Math.max(state.bestMs, elapsed()));
   if (wait) wait.textContent = until();
+  const m = document.getElementById('money'), k = document.getElementById('skipped');
+  if (m) m.textContent = `${num(money())} ₽`;
+  if (k) k.textContent = num(skipped());
+  checkHealth();
+  checkAwards();
 }
 function tickSos() {
   if (screen !== 'sos' || !state.sos) return;
@@ -490,7 +678,7 @@ load().then(() => {
   if (state.quitAt && state.sos && Date.now() < state.sos.end + 10 * 60e3) screen = 'sos';
   render();
   if (state.reward !== null) showReward();
-  else if (state.quitAt) checkSoul();
+  else if (state.quitAt) { checkSoul(); checkHealth(); checkAwards(); }
 });
 
 if ('serviceWorker' in navigator && !Plugins && location.protocol === 'https:') {

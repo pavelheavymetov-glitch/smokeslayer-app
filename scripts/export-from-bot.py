@@ -67,7 +67,44 @@ for f in sorted(files):
         subprocess.run(['sips','-c',str(size),str(size),'--cropOffset',str(off),str(off),str(src),'--out',step], check=True, capture_output=True)
     subprocess.run(['sips','-Z','640','-s','format','jpeg','-s','formatOptions','74',str(step),'--out',str(img/f.replace('.png','.jpg'))], check=True, capture_output=True)
 
+# формулировки под вейп, айкос и снюс: берём функцию бота и храним только отличия
+import importlib.util, sys
+def module(path, name):
+    spec = importlib.util.spec_from_file_location(name, BOT / path)
+    m = importlib.util.module_from_spec(spec); sys.modules[name] = m; spec.loader.exec_module(m); return m
+localize = module('ai/quest_variants.py', 'qv').localize
+for bid, fn, pool_name, *_ in BOSS:
+    for out_q, q in zip(quests[bid], pools[pool_name]):
+        for habit in ('vape', 'iqos', 'snus'):
+            v = localize(pool_name, q, habit)
+            if (v['title'], v['description']) != (q['title'], q['description']):
+                out_q.setdefault('v', {})[habit] = [v['title'], v['description']]
+
+# восстановление тела: вехи и кадры героя из game/health.py
+health = []
+(APP/'img/h').mkdir(parents=True, exist_ok=True)
+for m in module('game/health.py', 'bot_health').MILESTONES:
+    name = m.img.replace('.png', '')
+    subprocess.run(['sips','-Z','640','-s','format','jpeg','-s','formatOptions','76',str(BOT/'assets'/m.img),'--out',str(APP/'img/h'/(name+'.jpg'))], check=True, capture_output=True)
+    health.append({'h': m.hours, 'img': name, 'title': m.title, 'fact': m.fact})
+
+# экран героя: картинки по жизням, броня из логов стражей, награды
+def jpg(src, out, size):
+    subprocess.run(['sips','-Z',str(size),'-s','format','jpeg','-s','formatOptions','80',str(BOT/'assets'/src),'--out',str(APP/'img'/out)], check=True, capture_output=True)
+(APP/'img/hero').mkdir(parents=True, exist_ok=True)
+for cls in ('warrior','mage','ranger'):
+    for n in (1,2,3): jpg(f'{cls}_{n}hp.png', f'hero/{cls}_{n}.jpg', 640)
+lairs = next(n.value for n in ast.parse((BOT/'game/map_journey.py').read_text()).body
+             if getattr(n.targets[0] if isinstance(n, ast.Assign) else getattr(n,'target',None), 'id', None) == 'LAIRS')
+order = [b[0] for b in BOSS]
+armor = []
+for key, value in zip(lairs.keys, lairs.values):
+    v = ast.literal_eval(value)
+    jpg(v['armor_field'] + '.png', 'hero/' + v['armor_field'] + '.jpg', 400)
+    armor.append({'boss': order.index(key.attr.lower()), 'img': v['armor_field'], 'name': clean(v['armor_name']), 'lore': v['armor_lore']})
+awards = [{'id': c, 'name': n, 'xp': xp, 'text': t} for c, n, _icon, xp, t in literal('game/engine.py', 'ACHIEVEMENTS_DATA')]
+
 head = '// Боссы, подписи и задания перенесены из Telegram-бота\n'
-(APP/'data.js').write_text(head + 'window.BOSSES = ' + json.dumps(bosses, ensure_ascii=False) + ';\nwindow.QUESTS = ' + json.dumps(quests, ensure_ascii=False) + ';\n')
+(APP/'data.js').write_text(head + 'window.BOSSES = ' + json.dumps(bosses, ensure_ascii=False) + ';\nwindow.QUESTS = ' + json.dumps(quests, ensure_ascii=False) + ';\nwindow.HEALTH = ' + json.dumps(health, ensure_ascii=False) + ';\nwindow.ARMOR = ' + json.dumps(armor, ensure_ascii=False) + ';\nwindow.AWARDS = ' + json.dumps(awards, ensure_ascii=False) + ';\n')
 for b in bosses: print(b['id'], [(s[0], s[1]) for s in b['stages']])
 print(len(files), 'images')
