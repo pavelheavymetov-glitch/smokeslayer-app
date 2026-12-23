@@ -9,6 +9,7 @@ const LAST = BOSSES.length - 1;
 // через сколько часов без дыма появляется каждый враг (phase_hours_start из бота)
 const OPEN = [0, 6, 12, 24, 48, 72, 240, 432, 624];
 const SOS_MS = 3 * 60e3;
+const WAIT_FOR_TIME = false;  // на время тестов враги идут подряд; перед запуском вернуть true
 
 const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Охотник', 'img/ranger.jpg'] };
 const MAP_POS = [[70,448],[195,448],[320,448],[320,254],[195,254],[70,254],[70,60],[195,60],[320,60]];
@@ -105,7 +106,7 @@ function stage(i, hp) {
 const art = (name) => `img/b/${name}.jpg`;
 /* враг побеждён раньше срока: следующий появится, когда придёт его время.
    Если по нему уже били, он остаётся открытым. */
-const waiting = () => !state.finished && state.hp === BOSSES[state.boss].hp && elapsed() < OPEN[state.boss] * HOUR;
+const waiting = () => WAIT_FOR_TIME && !state.finished && state.hp === BOSSES[state.boss].hp && elapsed() < OPEN[state.boss] * HOUR;
 const until = () => duration(Math.max(0, OPEN[state.boss] * HOUR - elapsed()) + 59e3);
 const clock = (ms) => { const t = Math.ceil(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const isBeaten = (i) => i < state.boss || (i === state.boss && state.finished);
