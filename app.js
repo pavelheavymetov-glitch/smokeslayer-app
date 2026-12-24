@@ -40,13 +40,13 @@ const AWARDS = window.AWARDS.filter((a) => AWARD_RULES[a.id]);
 /* что бросаем: вопросы как в боте, слова под привычку */
 const HABITS = {
   cigs: { name: 'Сигареты', ask: 'Сколько сигарет в день?', eg: 15, price: 'Цена пачки, ₽', egp: 200, perDay: (n) => n, cost: (n, p) => n / 20 * p,
-    crave: 'Тянет курить', did: 'закурил', free: 'без дыма', skipped: 'сигарет мимо', last: 'Выкури последнюю, если хочешь. А потом жми.' },
+    crave: 'Тянет курить', did: 'закурил', free: 'без дыма', skipped: 'сигарет мимо', hold: 'Не кури', holding: 'не куришь', last: 'Выкури последнюю, если хочешь. А потом жми.' },
   vape: { name: 'Вейп', ask: 'Одноразок или картриджей в неделю?', eg: 2, price: 'Цена одной, ₽', egp: 500, perDay: (n) => n / 7, cost: (n, p) => n * p / 7,
-    crave: 'Тянет парить', did: 'сорвался', free: 'без вейпа', skipped: 'одноразок мимо', last: 'Сделай последнюю затяжку, если хочешь. А потом жми.' },
+    crave: 'Тянет парить', did: 'сорвался', free: 'без вейпа', skipped: 'одноразок мимо', hold: 'Не пари', holding: 'не паришь', last: 'Сделай последнюю затяжку, если хочешь. А потом жми.' },
   iqos: { name: 'Айкос', ask: 'Сколько стиков в день?', eg: 15, price: 'Цена пачки стиков, ₽', egp: 220, perDay: (n) => n, cost: (n, p) => n / 20 * p,
-    crave: 'Тянет курить', did: 'закурил', free: 'без дыма', skipped: 'стиков мимо', last: 'Выкури последний стик, если хочешь. А потом жми.' },
+    crave: 'Тянет курить', did: 'закурил', free: 'без дыма', skipped: 'стиков мимо', hold: 'Не кури', holding: 'не куришь', last: 'Выкури последний стик, если хочешь. А потом жми.' },
   snus: { name: 'Снюс', ask: 'Сколько пакетиков в день?', eg: 10, price: 'Цена банки, ₽', egp: 400, perDay: (n) => n, cost: (n, p) => n / 20 * p,
-    crave: 'Тянет кинуть', did: 'сорвался', free: 'без снюса', skipped: 'пакетиков мимо', last: 'Кинь последний пакетик, если хочешь. А потом жми.' },
+    crave: 'Тянет кинуть', did: 'сорвался', free: 'без снюса', skipped: 'пакетиков мимо', hold: 'Не кидай', holding: 'не кидаешь', last: 'Кинь последний пакетик, если хочешь. А потом жми.' },
 };
 
 const HEROES = { warrior: ['Воин', 'img/warrior.jpg'], mage: ['Маг', 'img/mage.jpg'], ranger: ['Охотник', 'img/ranger.jpg'] };
@@ -75,12 +75,15 @@ const ICONS = {
   diary: svg('<path d="M6 3h12v18H6z"/><path d="M9 8h6M9 12h6M9 16h3"/>'),
   hero: svg('<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6z"/>'),
   sos: svg('<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="5"/>'),
+  sword: svg('<path d="M20 4l-1 5-9 9-4-4 9-9z"/><path d="M5 13l6 6M7 17l-4 4"/>'),
+  time: svg('<path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/>'),
 };
+const REASONS = ['здоровье', 'семья', 'деньги', 'дышать без одышки'];
 
 const fresh = () => ({
   hero: 'warrior', quitAt: null, lives: 3, bestMs: 0, soulMs: 0, beaten: 0, xp: 0,
   boss: 0, hp: BOSSES[0].hp, seen: [0], reward: null, finished: false, sos: null,
-  habit: 'cigs', count: 0, price: 0, reason: '', goalName: '', goalSum: 0,
+  habit: 'cigs', count: 0, price: 0, reason: '', goalName: '', goalSum: 0, learned: false, coach: false,
   healthSeen: 0, log: [], awards: [], daily: { day: '', used: 0, boss: 0, ids: [] }, dmgAt: 0, away: 0,
 });
 
@@ -94,6 +97,8 @@ let line = '';          // что сейчас говорит враг
 let wasWaiting = false;
 let walkFrom = null;    // откуда герой идёт по карте после победы
 let breathsShown = 0;   // сколько выдохов уже нарисовано на экране тяги
+
+let step = 0;           // шаг знакомства с игрой
 
 const app = document.getElementById('app');
 const modal = document.getElementById('modal');
@@ -256,7 +261,7 @@ function hearts() {
 }
 const header = (title, sub, back = true) => `
   <header class="top">
-    ${back ? `<button class="back" data-go="camp" aria-label="Назад в лагерь">${ICONS.back}</button>` : '<span class="spacer"></span>'}
+    ${back ? `<button class="back" data-go="camp" aria-label="Назад на главную">${ICONS.back}</button>` : '<span class="spacer"></span>'}
     <div class="title"><h1>${title}</h1><div class="sub">${sub}</div></div>
     <span class="spacer"></span>
   </header>`;
@@ -266,11 +271,40 @@ const bar = (pct, cls = '', id = '') => `<div class="bar ${cls}"><i ${id ? `id="
 function tabbar() {
   const tab = (name, label) => `<button class="tab" data-go="${name}" aria-current="${screen === name}">${ICONS[name]}<span>${label}</span></button>`;
   return `<nav class="tabs">
-    ${tab('camp', 'Лагерь')}${tab('map', 'Карта')}
+    ${tab('camp', 'Главная')}${tab('map', 'Карта')}
     <button class="sosbtn" data-go="sos" aria-label="${words().crave}">${ICONS.sos}<span>Тянет!</span></button>
     ${tab('diary', 'Дневник')}${tab('hero', 'Герой')}
   </nav>`;
 }
+
+const way = (icon, title, text, cls = '', go = '') => `
+  <${go ? `button data-go="${go}"` : 'div'} class="way ${cls}">
+    <span class="ico">${ICONS[icon]}</span>
+    <span class="waytext"><b>${title}</b><small>${text}</small></span>
+    ${go ? '<span class="chev">›</span>' : ''}
+  </${go ? 'button' : 'div'}>`;
+
+function howTo() {
+  return `<div class="ways">
+    ${way('sword', 'Задания: 3 в день', 'Сделай в жизни и нажми «Сделал». Враг получит урон.')}
+    ${way('sos', 'Накрыла тяга: красная кнопка', 'Дыши 3 минуты. Это самый сильный удар.', 'hot')}
+    ${way('time', 'Время на твоей стороне', `Пока ${words().holding}, враг слабеет сам. Добить нужно самому.`)}
+  </div>`;
+}
+
+const habitFields = () => {
+  const w = words();
+  return `
+    <div class="chips">${Object.entries(HABITS).map(([id, h]) => `<button class="chip" data-habit="${id}" aria-pressed="${state.habit === id}">${h.name}</button>`).join('')}</div>
+    <div class="two">
+      <label>${w.ask}<input id="count" type="number" inputmode="decimal" min="0" placeholder="${w.eg}" value="${state.count || ''}"></label>
+      <label>${w.price}<input id="price" type="number" inputmode="decimal" min="0" placeholder="${w.egp}" value="${state.price || ''}"></label>
+    </div>`;
+};
+const reasonField = () => `
+  <label>Ради чего бросаешь? Напомню, когда накроет
+    <input id="reason" maxlength="60" placeholder="своими словами или выбери ниже" value="${esc(state.reason)}"></label>
+  <div class="tags">${REASONS.map((r) => `<button data-reason="${r}">${r}</button>`).join('')}</div>`;
 
 function counter() {
   const t = Math.floor(elapsed() / 1000);
@@ -298,7 +332,7 @@ function healthRow() {
   return `<button class="healthrow" data-go="body">
     <img src="img/h/${HEALTH[i].img}.jpg" alt="">
     <span>
-      <b>Тело: ${healthText(i).title.toLowerCase()}</b>
+      <b>Здоровье: этап ${i + 1} из ${HEALTH.length}</b>
       <i>${next ? `дальше «${healthText(i + 1).title}» через ${duration(next.h * HOUR - elapsed() + 59e3)}` : 'всё восстановление пройдено'}</i>
       ${bar(pct, 'green')}
     </span>
@@ -324,54 +358,102 @@ function foeCard() {
     </button>
     ${bar(state.hp / boss.hp * 100, 'big')}
     ${state.away ? `<div class="away">Пока тебя не было, враг ослаб на ${state.away} HP</div>` : ''}
-    <button class="btn gold" data-go="battle">В бой</button>
-    <div class="daily"><span>${usedToday() >= PER_DAY ? 'Задания на сегодня сделаны' : 'Заданий на сегодня'}</span>${pips()}</div>
+    <div class="how">Как его победить</div>
+    ${way('sword', 'Выполнить задание', usedToday() >= PER_DAY ? 'на сегодня всё сделано, завтра новые' : `сегодня осталось ${PER_DAY - usedToday()} из ${PER_DAY}`, usedToday() >= PER_DAY ? '' : 'main', 'battle')}
+    ${way('sos', `${words().crave}? Перетерпи`, 'самый сильный удар', 'hot', 'sos')}
+    ${way('time', words().hold, `враг сам теряет около ${Math.max(1, Math.round(boss.hp / (PHASE[i] * 2)))} HP в час`, 'plain')}
   </section>`;
 }
 
 const views = {
-  start: () => `
-    <div class="cover"><img src="img/cover.jpg" alt="Smokeslayer: рыцарь перед драконом"></div>
-    <div class="body">
-      <div class="lead">Бросить это бой. Кто пойдёт по тропе?</div>
+  start: () => {
+    const dots = `<div class="dots">${[0, 1, 2, 3].map((i) => `<i class="${i === step ? 'on' : ''}"></i>`).join('')}</div>`;
+    const next = (label) => `<div class="bottom">${dots}<button class="btn gold" data-act="next">${label}</button></div>`;
+    const top = (title, sub) => `
+      <header class="top">
+        <button class="back" data-act="prev" aria-label="Назад">${ICONS.back}</button>
+        <div class="title"><h1>${title}</h1><div class="sub">${sub}</div></div>
+        <span class="spacer"></span>
+      </header>`;
+    if (step === 0) {
+      return `
+      <div class="cover"><img src="img/cover.jpg" alt="Smokeslayer: рыцарь перед драконом"></div>
+      <div class="body intro">
+        <h2 class="center">Никотин держит тебя в плену</h2>
+        <p>Это игра, которая помогает бросить. Путь на свободу разбит на <b>9 боёв</b>: в первые часы, дни и недели тебя ждёт свой враг.</p>
+        <p>Держишься и бьёшь врагов, идёшь по карте дальше. В конце ждёт Смоукслеер.</p>
+        ${next('Дальше')}
+      </div>`;
+    }
+    if (step === 1) {
+      return `
+      ${top('Что бросаешь?', 'Нужно, чтобы считать деньги')}
+      <div class="body setup">
+        ${habitFields()}
+        <div class="sub center">Цифры можно пропустить и вписать потом</div>
+        ${next('Дальше')}
+      </div>`;
+    }
+    if (step === 2) {
+      return `
+      ${top('Как победить врага', 'У каждого есть здоровье, HP')}
+      <div class="body setup">
+        ${howTo()}
+        <p class="note"><b>Сорвёшься, это не конец.</b> Минус сердце, враг восстановит силы, но пройденный путь останется.</p>
+        ${next('Понятно')}
+      </div>`;
+    }
+    return `
+    ${top('Кто пойдёт?', 'Только внешний вид, на бой не влияет')}
+    <div class="body setup">
       <div class="heroes">${Object.entries(HEROES).map(([id, [name, img]]) => `
         <button class="pick" data-hero="${id}" aria-pressed="${state.hero === id}"><img src="${img}" alt="">${name}</button>`).join('')}
       </div>
-      <div class="bottom"><button class="btn gold" data-go="setup">Дальше</button></div>
-    </div>`,
-
-  setup: () => {
-    const w = words(), editing = !!state.quitAt;
-    return `
-    ${editing ? header('Расход и цель', 'Всё можно поменять') : ''}
-    <div class="body setup">
-      ${editing ? '' : '<div class="lead">Что бросаешь?</div>'}
-      <div class="chips">${Object.entries(HABITS).map(([id, h]) => `<button class="chip" data-habit="${id}" aria-pressed="${state.habit === id}">${h.name}</button>`).join('')}</div>
-      <div class="two">
-        <label>${w.ask}<input id="count" type="number" inputmode="decimal" min="0" placeholder="${w.eg}" value="${state.count || ''}"></label>
-        <label>${w.price}<input id="price" type="number" inputmode="decimal" min="0" placeholder="${w.egp}" value="${state.price || ''}"></label>
-      </div>
-      <label>Ради чего бросаешь?<input id="reason" maxlength="60" placeholder="ради дочки, бегать без одышки" value="${esc(state.reason)}"></label>
-      <div class="two">
-        <label>На что копишь<input id="goalName" maxlength="30" placeholder="наушники" value="${esc(state.goalName)}"></label>
-        <label>Сколько стоит, ₽<input id="goalSum" type="number" inputmode="numeric" min="0" placeholder="12000" value="${state.goalSum || ''}"></label>
-      </div>
-      <div class="bottom">
-        ${editing ? '<button class="btn gold" data-act="saveSpend">Сохранить</button>'
-          : `<div class="lead small">${w.last}</div><button class="btn gold" data-act="start">Я бросаю</button>`}
-      </div>
+      ${reasonField()}
+      <div class="bottom">${dots}<div class="sub center">${words().last}</div><button class="btn gold" data-act="start">Я бросаю</button></div>
     </div>`;
   },
+
+  setup: () => `
+    ${header('Настройки', 'Всё можно поменять')}
+    <div class="body setup">
+      ${habitFields()}
+      ${reasonField()}
+      <details class="hands" ${state.goalSum ? 'open' : ''}>
+        <summary>Копить на покупку (необязательно)</summary>
+        <div class="two goalfields">
+          <label>На что<input id="goalName" maxlength="30" placeholder="наушники" value="${esc(state.goalName)}"></label>
+          <label>Цена, ₽<input id="goalSum" type="number" inputmode="numeric" min="0" placeholder="12000" value="${state.goalSum || ''}"></label>
+        </div>
+      </details>
+      <div class="bottom"><button class="btn gold" data-act="saveSpend">Сохранить</button></div>
+    </div>`,
+
+  help: () => `
+    ${header('Как играть', 'Пройти 9 локаций и победить Смоукслеера', state.learned)}
+    <div class="body">
+      <h2>Как бить врага</h2>
+      ${howTo()}
+      <h2>Если сорвался</h2>
+      <p>Нажми «Я сорвался» внизу главной. Таймер начнётся заново, минус сердце, враг восстановит силы. Пройденные локации останутся.</p>
+      <h2>Что внизу экрана</h2>
+      <p><b>Карта</b>: где ты и что впереди.<br><b>Дневник</b>: когда и из-за чего тянет.<br><b>Герой</b>: награды, броня и настройки.</p>
+      <p class="note">Опыт, броня и награды это трофеи: на силу ударов они не влияют.</p>
+      <div class="bottom"><button class="btn gold" data-act="helpDone">Понятно</button></div>
+    </div>`,
 
   camp: () => {
     const [name, img] = HEROES[state.hero];
     return `
     <div class="body camp">
-      <button class="hud" data-go="hero" aria-label="Мой герой">
-        <img src="${img}" alt="">
-        <span><b>${name}</b><i>уровень ${level()}</i></span>
-        ${hearts()}
-      </button>
+      <div class="hudrow">
+        <button class="hud" data-go="hero" aria-label="Мой герой">
+          <img src="${img}" alt="">
+          <span><b>${name}</b><i>уровень ${level()}</i></span>
+          ${hearts()}
+        </button>
+        <button class="helpbtn" data-go="help" aria-label="Как играть">?</button>
+      </div>
       <div class="counter" role="timer">
         <div class="counterlabel">Ты ${words().free}</div>
         <div class="blocks">${counter()}</div>
@@ -419,7 +501,9 @@ const views = {
     <div class="caption">${caption}</div>
     ${over ? '' : `
     <div class="quests">
-      <div class="row"><strong>Твои удары сегодня</strong>${pips()}</div>
+      <div class="row"><strong>Задания на сегодня</strong>${pips()}</div>
+      ${state.coach ? '<div class="coach">Твой первый удар: выбери одно задание, сделай его по-настоящему и нажми «Сделал».</div>'
+        : list ? '<div class="sub">Сделал в жизни, жми «Сделал»: враг получит урон.</div>' : ''}
       ${list || `<div class="done">
         <p>На сегодня всё. Завтра будут новые. Если накроет раньше, отбивай тягу: это тоже удар.</p>
         <button class="btn red" data-go="sos">${words().crave}</button>
@@ -434,7 +518,7 @@ const views = {
     return `
     <header class="top">
       <button class="back" data-go="camp" aria-label="Назад в лагерь">${ICONS.back}</button>
-      <div class="title"><h1>Бой с тягой</h1><div class="sub">Она живёт 3–5 минут</div></div>
+      <div class="title"><h1>Бой с тягой</h1><div class="sub">Продержись 3 минуты, она пройдёт</div></div>
       <span class="clock" id="clock" role="timer">${clock(Math.max(0, s.end - Date.now()))}</span>
     </header>
     <div class="sos">
@@ -443,14 +527,15 @@ const views = {
         <img class="fg" src="${foe ? bossArt(s.boss, state.hp) : HEROES[state.hero][1]}" alt="${foe ? BOSSES[s.boss].name : ''}">
         <div class="bubble say" id="whisper">${whisper()}</div>
       </div>
-      ${foe ? `${bar((state.hp - pending()) / BOSSES[s.boss].hp * 100, 'big', 'soshp')}
-      <div class="hpname"><b>${BOSSES[s.boss].name}</b><span id="soshpn">${state.hp - pending()} HP</span></div>` : ''}
+      ${foe ? `${bar((state.hp - sosHit()) / BOSSES[s.boss].hp * 100, 'big', 'soshp')}
+      <div class="hpname"><b>${BOSSES[s.boss].name}</b><span id="soshpn">${state.hp - sosHit()} HP</span></div>
+      <div class="charge">Твой удар копится: <b id="sosdmg">−${sosHit()}</b></div>` : ''}
       <div class="breath"><div class="orb" id="orb"></div><b id="phase">Вдох</b></div>
-      <div class="hint" id="hint">Дыши по кругу. Каждый выдох это удар.</div>
+      <div class="hint" id="hint">Дыши вместе с кругом. Отпустит раньше, жми кнопку.</div>
       ${state.reason ? `<div class="reason">Ты бросаешь ради: <b>${esc(state.reason)}</b></div>` : ''}
       <details class="hands"><summary>Занять руки: ${q.t}</summary><p>${q.d}</p><button class="link" data-act="sosSwap">Другое задание</button></details>
       <div class="bottom">
-        <button class="btn gold" data-act="sosWin">Отпустило!</button>
+        <button class="btn gold" data-act="sosWin">Отпустило${foe ? ', ударить!' : '!'}</button>
         <button class="link" data-act="relapse">Всё-таки ${words().did}</button>
       </div>
     </div>`;
@@ -470,7 +555,7 @@ const views = {
     else if (known) text = 'Следующая остановка. Кто там живёт, увидишь, когда дойдёшь.';
     const at = walkFrom ?? here;
     return `
-    ${header('Тропа освобождения', `Пройдено ${state.finished ? BOSSES.length : state.boss} из ${BOSSES.length}`, false)}
+    ${header('Тропа освобождения', `Пройдено ${state.finished ? BOSSES.length : state.boss} из ${BOSSES.length} · нажми на место`, false)}
     <div class="scroll" data-scroll>
       <div class="world" style="width:${WORLD.w}px;height:${WORLD.h}px;zoom:${zoom}">
         <canvas id="terrain" width="${WORLD.w / 2}" height="${(WORLD.h - WORLD.art + WORLD.blend) / 2}" style="top:${WORLD.art - WORLD.blend}px;height:${WORLD.h - WORLD.art + WORLD.blend}px"></canvas>
@@ -530,8 +615,9 @@ const views = {
       <img class="bigart" src="img/hero/${state.hero}_${Math.max(1, state.lives)}.jpg" alt="${name}">
       <div class="center">${hearts()}</div>
       ${bar(to ? (state.xp - from) / (to - from) * 100 : 100, 'green big')}
-      <div class="sub center">${to ? `Опыт ${state.xp} из ${to}` : `Опыт ${state.xp}, это максимум`}</div>
+      <div class="sub center">${to ? `Опыт ${state.xp} из ${to}` : `Опыт ${state.xp}, это максимум`}. Даётся за задания и тягу</div>
       <h2>Броня свободы</h2>
+      <div class="sub">Трофеи со стражей трёх дальних локаций</div>
       <div class="armor">${ARMOR.map((a, i) => (isBeaten(a.boss)
         ? `<button data-armor="${i}"><img src="img/hero/${a.img}.jpg" alt=""><span>${a.name}</span></button>`
         : `<button data-armor="${i}"><i aria-hidden="true">?</i><span>ещё не добыта</span></button>`)).join('')}</div>
@@ -540,7 +626,9 @@ const views = {
         const has = state.awards.includes(a.id);
         return `<li class="entry ${has ? 'ok' : ''}"><b>${a.name}</b><span>${has ? a.text : AWARD_RULES[a.id][0]}</span></li>`;
       }).join('')}</ul>
-      <button class="row-btn" data-go="setup"><span>Расход, причина и цель</span><b>›</b></button>
+      <button class="row-btn" data-go="setup"><span>Настройки: расход и причина</span><b>›</b></button>
+      <button class="row-btn" data-go="help"><span>Как играть</span><b>›</b></button>
+      <button class="link" data-act="reset">Начать игру заново</button>
     </div>`;
   },
 
@@ -684,7 +772,13 @@ function fx(dmg, big = true) {
 /* ── бой с тягой ── */
 const held = () => (state.sos ? Math.min(SOS_MS, Date.now() - state.sos.start) : 0);
 const breaths = () => Math.floor(held() / BREATH);
-const pending = () => (state.sos && state.sos.boss >= 0 ? Math.min(state.hp, breaths() * state.sos.per) : 0);
+/* удар копится: выдохи плюс добивающий, в полную силу через минуту */
+function sosHit() {
+  const s = state.sos;
+  if (!s || state.finished || s.boss !== state.boss) return 0;
+  const q = window.QUESTS[s.pool][s.q];
+  return Math.min(state.hp, breaths() * s.per + Math.round(q.dmg * Math.min(1, held() / 60e3)));
+}
 function whisper() {
   const list = voice(state.sos.boss >= 0 ? state.sos.boss : Math.min(state.boss, LAST)).whisper;
   return list[Math.min(list.length - 1, Math.floor(held() / SOS_MS * list.length))];
@@ -718,11 +812,12 @@ function frame() {
   document.getElementById('clock').textContent = clock(Math.max(0, left));
   const w = document.getElementById('whisper');
   if (w.textContent !== whisper()) w.textContent = whisper();
-  if (breaths() > breathsShown && state.sos.boss >= 0) {
-    const before = Math.min(state.hp, breathsShown * state.sos.per);
-    fx(pending() - before, false);
-    document.getElementById('soshp').style.width = `${(state.hp - pending()) / BOSSES[state.sos.boss].hp * 100}%`;
-    document.getElementById('soshpn').textContent = `${state.hp - pending()} HP`;
+  if (state.sos.boss >= 0) {
+    const total = sosHit();
+    if (breaths() > breathsShown) fx(Math.min(state.sos.per, state.hp), false);
+    document.getElementById('soshp').style.width = `${(state.hp - total) / BOSSES[state.sos.boss].hp * 100}%`;
+    document.getElementById('soshpn').textContent = `${state.hp - total} HP`;
+    document.getElementById('sosdmg').textContent = `−${total}`;
   }
   breathsShown = breaths();
   if (left <= 0) document.getElementById('hint').textContent = 'Три минуты прошли. Ну что, отпустило?';
@@ -730,14 +825,24 @@ function frame() {
 
 /* ── действия ── */
 const actions = {
+  next() { readSetup(); save(); step += 1; render(); app.querySelector('[data-scroll]').scrollTop = 0; },
+  prev() { readSetup(); step = Math.max(0, step - 1); render(); },
+  helpDone() { state.learned = true; save(); go('camp'); },
+  toCamp() { close(); go('camp'); },
+  reset() {
+    notice('Начать заново?', 'Сотрутся герой, карта, награды и дневник.',
+      '<button class="btn red" data-act="confirmReset">Да, стереть всё</button><button class="btn dark" data-act="close">Нет</button>');
+  },
+  confirmReset() { state = fresh(); step = 0; save(); close(); go('start'); },
   start() {
     readSetup();
+    Object.assign(state, { seen: [], learned: true, coach: true });
     state.healthSeen = 0;
     state.quitAt = Date.now();
     state.dmgAt = Date.now();
     save();
     scheduleReminders(true);
-    go('camp');
+    go('battle');   // сразу первый враг и первый удар
   },
   saveSpend() { readSetup(); save(); go('camp'); },
   relapse() {
@@ -775,8 +880,7 @@ const actions = {
     if (!state.sos) return;
     const q = window.QUESTS[state.sos.pool][state.sos.q];
     const time = held();
-    // выдохи плюс добивающий удар: в полную силу, если продержался хотя бы минуту
-    const dmg = state.sos.boss === state.boss && !state.finished ? pending() + Math.round(q.dmg * Math.min(1, time / 60e3)) : 0;
+    const dmg = sosHit();
     state.sos = null;
     state.log = [...state.log, { t: Date.now(), ok: true }].slice(-500);
     const { dealt, killed } = strike(q, dmg);
@@ -796,20 +900,17 @@ const actions = {
   again() {
     const { hero, habit, count, price, reason, goalName, goalSum, log, awards } = state;
     state = { ...fresh(), hero, habit, count, price, reason, goalName, goalSum, log, awards };
-    save(); close(); go('start');
+    save(); close(); step = 0; go('start');
   },
 };
 
 /* поля настроек: забираем до перерисовки, чтобы не пропали */
 function readSetup() {
   const field = (id) => document.getElementById(id);
-  if (!field('count')) return;
   const value = (id) => Math.max(0, Math.min(10e6, parseFloat(field(id).value.replace(',', '.')) || 0));
-  state.count = value('count');
-  state.price = value('price');
-  state.goalSum = Math.round(value('goalSum'));
-  state.reason = field('reason').value.trim().slice(0, 60);
-  state.goalName = field('goalName').value.trim().slice(0, 30);
+  if (field('count')) { state.count = value('count'); state.price = value('price'); }
+  if (field('reason')) state.reason = field('reason').value.trim().slice(0, 60);
+  if (field('goalSum')) { state.goalSum = Math.round(value('goalSum')); state.goalName = field('goalName').value.trim().slice(0, 30); }
 }
 
 /* засчитать победу над тягой или заданием: опыт, урон и переход к следующему врагу */
@@ -846,6 +947,17 @@ function done(slot) {
   app.querySelector('[data-scroll]').scrollTo({ top: 0, behavior: 'smooth' });   // удар должно быть видно
   fx(dealt);
   if (killed) setTimeout(showReward, 2600);
+  if (state.coach) {
+    state.coach = false;
+    const first = AWARDS.find((a) => a.id === 'first_blood');
+    if (first && !state.awards.includes(first.id)) { state.awards.push(first.id); state.xp += first.xp; }
+    save();
+    if (!killed) {
+      setTimeout(() => notice('Есть первый удар!',
+        `Осталось ${PER_DAY - usedToday()} задания на сегодня.<br>Накроет тяга, жми красную кнопку внизу.<br>А пока ${words().holding}, враг слабеет сам.`,
+        '<button class="btn gold" data-act="toCamp">На главную</button>', `<div class="tag">Награда «${first.name}», +${first.xp} опыта</div>`), 1400);
+    }
+  }
 }
 
 document.addEventListener('click', (e) => {
@@ -854,7 +966,8 @@ document.addEventListener('click', (e) => {
   const d = el.dataset;
   if (d.go) go(d.go);
   else if (d.act) actions[d.act]();
-  else if (d.hero) { state.hero = d.hero; save(); render(); }
+  else if (d.hero) { readSetup(); state.hero = d.hero; save(); render(); }
+  else if (d.reason) { document.getElementById('reason').value = d.reason; readSetup(); save(); }
   else if (d.habit) { readSetup(); if (d.habit !== state.habit) { state.habit = d.habit; state.count = 0; state.price = 0; } save(); render(); }
   else if (d.power) {
     state.log[state.log.length - 1].power = Number(d.power); save();
@@ -1014,6 +1127,8 @@ load().then(() => {
   if (state.quitAt && state.sos && Date.now() < state.sos.end + 10 * 60e3) { screen = 'sos'; breathsShown = breaths(); }
   if (state.quitAt && !state.finished) line = mood(state.boss, state.hp);
   if (state.reward !== null) { screen = 'camp'; }
+  // у кого прогресс уже есть, один раз показываем правила
+  else if (state.quitAt && !state.learned && screen === 'camp') screen = 'help';
   render();
   if (state.reward !== null) showReward();
   else if (state.quitAt) { checkSoul(); checkHealth(); checkAwards(); }
