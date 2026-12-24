@@ -190,8 +190,9 @@ const skipped = () => Math.floor(days() * words().perDay(state.count));
 const num = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const level = () => 1 + XP_LEVELS.filter((x) => state.xp >= x).length;
 const resisted = () => state.log.filter((c) => c.ok);
-/* враг побеждён раньше срока: следующий появится, когда придёт его время */
-const waiting = () => WAIT_FOR_TIME && !state.finished && state.hp === BOSSES[state.boss].hp && elapsed() < OPEN[state.boss] * HOUR;
+/* враг побеждён раньше срока: следующий появится, когда придёт его время.
+   Уже встреченный враг и тот, до чьего срока ты доживал, не прячутся и после срыва */
+const waiting = () => WAIT_FOR_TIME && !state.finished && !state.seen.includes(state.boss) && Math.max(elapsed(), state.bestMs) < OPEN[state.boss] * HOUR;
 const until = () => duration(Math.max(0, OPEN[state.boss] * HOUR - elapsed()) + 59e3);
 const clock = (ms) => { const t = Math.ceil(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const isBeaten = (i) => i < state.boss || (i === state.boss && state.finished);
@@ -741,25 +742,25 @@ const actions = {
   saveSpend() { readSetup(); save(); go('camp'); },
   relapse() {
     notice('Сорвался?',
-      'Бывает. Это не конец тропы.<br>Таймер начнётся заново, тропа начнётся с Червя, а ты потеряешь одну жизнь. Рекорд останется.',
+      `Бывает. Это не конец тропы.<br>Таймер начнётся заново, ты потеряешь одну жизнь, а ${state.finished ? 'Смоукслеер вернётся' : 'враг восстановит силы'}. Пройденные локации и рекорд останутся.`,
       `<button class="btn red" data-act="confirmRelapse">Да, ${words().did}</button><button class="btn dark" data-act="close">Нет, держусь</button>`);
   },
   confirmRelapse() {
     const run = elapsed();
     const i = state.boss;
-    const gloat = !state.finished && isSeen(i) ? `<q>${voice(i).gloat}</q><br>` : '';
+    const gloat = isSeen(i) ? `<q>${voice(i).gloat}</q><br>` : '';
     state.log = [...state.log, { t: Date.now(), ok: false }].slice(-500);
     state.bestMs = Math.max(state.bestMs, run);
     state.soulMs = run;
     state.lives -= 1;
-    const restart = state.lives <= 0;
-    if (restart) state.lives = 3;
-    Object.assign(state, { quitAt: Date.now(), boss: 0, hp: BOSSES[0].hp, reward: null, finished: false, sos: null, healthSeen: 0, dmgAt: Date.now(), away: 0 });
+    const empty = state.lives <= 0;
+    if (empty) state.lives = 3;
+    Object.assign(state, { quitAt: Date.now(), hp: BOSSES[state.boss].hp, reward: null, finished: false, sos: null, healthSeen: 0, dmgAt: Date.now(), away: 0 });
     save();
     scheduleReminders(false);
     go('camp');
-    notice('Встаём и идём дальше', gloat + (restart
-      ? 'Все жизни кончились, герой начинает заново с тремя сердцами.'
+    notice('Встаём и идём дальше', gloat + (empty
+      ? 'Жизни кончились, но путь за тобой. Сердца снова полные.'
       : `Ты держался ${run < 60e3 ? 'меньше минуты' : duration(run)}. Пройди дальше этого, и жизнь вернётся.`));
   },
   close,
