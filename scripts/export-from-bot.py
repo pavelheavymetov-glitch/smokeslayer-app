@@ -104,6 +104,12 @@ for key, value in zip(lairs.keys, lairs.values):
     armor.append({'boss': order.index(key.attr.lower()), 'img': v['armor_field'], 'name': clean(v['armor_name']), 'lore': v['armor_lore']})
 awards = [{'id': c, 'name': n, 'xp': xp, 'text': t} for c, n, _icon, xp, t in literal('game/engine.py', 'ACHIEVEMENTS_DATA')]
 
+# карта второй тропы (рамку пергамента отрезаем) и логова для карты и боя
+subprocess.run(['sips','-c','896','900','--cropOffset','62','62',str(BOT/'assets/journey_map.png'),'--out',TMP], check=True, capture_output=True)
+subprocess.run(['sips','-Z','900','-s','format','jpeg','-s','formatOptions','82',TMP,'--out',str(APP/'img/map_top.jpg')], check=True, capture_output=True)
+(APP/'img/lair').mkdir(parents=True, exist_ok=True)
+for name in ('ghost','illusion','provocateur'): jpg(f'lair_{name}.png', f'lair/{name}.jpg', 640)
+
 head = '// Боссы, подписи и задания перенесены из Telegram-бота\n'
 (APP/'data.js').write_text(head + 'window.BOSSES = ' + json.dumps(bosses, ensure_ascii=False) + ';\nwindow.QUESTS = ' + json.dumps(quests, ensure_ascii=False) + ';\nwindow.HEALTH = ' + json.dumps(health, ensure_ascii=False) + ';\nwindow.ARMOR = ' + json.dumps(armor, ensure_ascii=False) + ';\nwindow.AWARDS = ' + json.dumps(awards, ensure_ascii=False) + ';\n')
 for b in bosses: print(b['id'], [(s[0], s[1]) for s in b['stages']])
